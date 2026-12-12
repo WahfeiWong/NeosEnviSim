@@ -81,7 +81,7 @@ namespace EnviSimCommonComponent
             DA.SetData(2, info);  
         }
 
-        public override GH_Exposure Exposure => GH_Exposure.secondary;
+        public override GH_Exposure Exposure => GH_Exposure.quarternary;
         protected override System.Drawing.Bitmap Icon => Resources.icon_timeSet;
         public override Guid ComponentGuid => new Guid("9A4A79DA-2B2A-4382-A24A-A23384FC4460");
     }
