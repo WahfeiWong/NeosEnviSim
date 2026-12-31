@@ -1,582 +1,415 @@
-# Pedestrian Simulation Module (NeosExplorer)
+# Pedestrian Dynamics Module (NeosExplorer)
 
-## 1. Model Overview
-
-The pedestrian simulation module implements micro-scale crowd simulation based on the **Helbing Social Force Model (SFM)**, combined with **Visibility Graph + A\* path planning** and an **autonomous exploration behavior model**. The module supports three behavioral modes: Path Following, Exploring, and Hybrid.
-
-| Component | Method | Reference |
-|-----------|--------|-----------|
-| Crowd motion dynamics | Helbing Social Force Model | Helbing & Molnár (1995); Helbing, Farkas & Vicsek (2000) |
-| Path planning | Visibility Graph + A\* algorithm | Lozano-Pérez & Wesley (1979); Hart, Nilsson & Raphael (1968) |
-| Autonomous exploration | Inertia-perception guidance model | Local navigation based on vision cone |
-| Hybrid behavior | Proportional dual-mode allocation | -- |
-
-The module provides three core simulators and supporting components:
-
-| Component | Short | Description |
-|-----------|-------|-------------|
-| **PedestrianSimulator** | `PedSim` | Path-following mode: SFM guided by global shortest path |
-| **ExplorerSimulator** | `ExpSim` | Exploration mode: inertia-based and locally perceived exploration |
-| **HybridSimulator** | `HybSim` | Hybrid mode: allocates path-following and exploration via `WanderRatio` |
-| **AgentGenerator** | `Start` | Agent generator, defines pedestrian initial attributes |
-| **Destination** | `End` | Destination setting, supports round trips |
-| **InterestPoint** | `Interest` | Point-of-interest setting, controls dwell behavior |
-| **Obstacle** | `Obstacle` | Obstacle definition with repulsion parameters |
-| **PathNetwork** | `Path` | Standalone shortest path computation (visibility graph + A\*) |
-| **DeconstructAgent** | `DeconAg` | Basic agent visualization (position, velocity, trajectory, view cone) |
-| **DeconstructAgentPlus** | `DeconAg+` | Enhanced agent visualization (with physics properties, status info) |
-| **CrowdDensityVisualization** | `DensityViz` | Crowd density grid visualization |
-| **SimulationSettings** | `Settings` | Global simulation parameter configuration |
+> NeosEnviSim v1.9.7.7 · Model documentation · This document reflects the current code base only
+> Core implementation: `Components/Explorer/PedestrianSimulator.cs`, `ExplorerSimulator.cs`, `HybridSimulator.cs` and the configuration/visualization components
 
 ---
 
-## 2. Social Force Model
+## 1 Overview
 
-### 2.1 Equation of Motion
+This module is an agent-based microscopic pedestrian simulation engine for buildings and urban public spaces. It advances a large population of heterogeneous pedestrians (agents) in a two-dimensional plane with discrete time steps. Each agent carries mass, body radius, desired speed, maximum speed, repulsion strength and visual range; its motion is governed by the **Social Force Model** (SFM), while higher-level navigation determines the desired-speed direction.
 
-Each agent $i$ follows Newton's second law:
+The module addresses three behavioural modes, each with its own navigation mechanism:
 
-$$m_i \frac{d\mathbf{v}_i}{dt} = \mathbf{f}_i^{drive} + \mathbf{f}_i^{obs} + \mathbf{f}_i^{soc} + \mathbf{f}_i^{damp}$$
+| Behavioural mode | Navigation mechanism | Main sources |
+|:---|:---|:---|
+| Path Following | Global static path (visibility graph + A\*) followed waypoint by waypoint | Helbing & Molnár (1995); Lozano-Pérez & Wesley (1979); Hart et al. (1968) |
+| Exploring | Local real-time navigation with a visual-cone guide point and inertia | This module |
+| Hybrid | The two mechanisms allocated randomly by a ratio | — |
 
-Velocity update:
+The underlying dynamics (social force, obstacle repulsion, damping, integration update) are identical in all three modes; only the generation of the desired-speed direction $\mathbf{e}_i$ differs. The data layer consists of lightweight configuration objects: the agent generator defines individual attributes, the destination and interest points define the target sequence and dwelling behaviour, obstacles define geometric boundaries and repulsion parameters, and simulation settings define the time step, scheduling and global thresholds.
 
-$$\mathbf{v}_i(t + \Delta t) = \mathbf{v}_i(t) + \frac{\mathbf{F}_i}{m_i} \Delta t$$
+---
 
-Position update:
+## 2 Social Force Dynamics
 
-$$\mathbf{x}_i(t + \Delta t) = \mathbf{x}_i(t) + \mathbf{v}_i(t + \Delta t) \Delta t$$
+### 2.1 Equations of Motion
 
-| Parameter | Symbol | Unit | Description |
-|-----------|--------|------|-------------|
-| Agent mass | $m_i$ | $\mathrm{kg}$ | Pedestrian mass (state variable) |
-| Velocity | $\mathbf{v}_i$ | $\mathrm{m/s}$ | Current velocity vector (state variable) |
-| Position | $\mathbf{x}_i$ | $\mathrm{m}$ | Current position vector (state variable) |
-| Total force | $\mathbf{F}_i$ | $\mathrm{N}$ | Net force acting on the agent |
-| Time step | $\Delta t$ | $\mathrm{s}$ | Simulation step size $= \mathrm{TPS}$ |
+The velocity and position of each agent $i$ obey Newton's second law:
+
+$$m_i \frac{d\mathbf{v}_i}{dt} = \mathbf{f}_i^{\text{drive}} + \mathbf{f}_i^{\text{obs}} + \mathbf{f}_i^{\text{soc}} + \mathbf{f}_i^{\text{damp}}$$
+
+An explicit Euler scheme is used (semi-implicit update: velocity first, then position with the new velocity):
+
+$$\mathbf{v}_i(t+\Delta t) = \mathrm{clip}_{v_i^{\max}}\!\left(\mathbf{v}_i(t) + \frac{\mathbf{F}_i}{m_i}\Delta t\right)$$
+
+$$\mathbf{x}_i(t+\Delta t) = \mathbf{x}_i(t) + \mathbf{v}_i(t+\Delta t)\,\Delta t$$
+
+where $\mathrm{clip}_{v^{\max}}$ denotes radial clipping to the speed limit $v_i^{\max}$. The movement direction $\mathbf{d}_i^{\text{move}}$ is the normalized actual displacement; if there is no displacement in the step but the velocity is non-zero, the velocity direction is used.
+
+| Symbol | Meaning | Unit |
+|:---:|:---|:---:|
+| $m_i$ | Agent mass | kg |
+| $\mathbf{v}_i$ | Current velocity vector | m/s |
+| $\mathbf{x}_i$ | Current position vector | m |
+| $\mathbf{F}_i$ | Net force on the agent | N |
+| $\Delta t$ | Simulation time step | s |
 
 ### 2.2 Driving Force
 
-The driving force propels the agent toward its target, driving its velocity toward the desired speed:
+The driving force relaxes the velocity toward the desired velocity $\mathbf{v}_i^{\text{des}}$ with a characteristic relaxation time $\tau_i$:
 
-$$\mathbf{f}_i^{drive} = \frac{m_i}{\tau_i} \left( \mathbf{v}_i^{desired} - \mathbf{v}_i \right) \cdot s_i$$
+$$\mathbf{f}_i^{\text{drive}} = \frac{m_i}{\tau_i}\left(\mathbf{v}_i^{\text{des}} - \mathbf{v}_i\right) p_i$$
 
-The desired velocity:
+$$\mathbf{v}_i^{\text{des}} = \mathbf{e}_i \, v_i^{\text{des}} \, p_i$$
 
-$$\mathbf{v}_i^{desired} = \mathbf{e}_i \cdot v_i^{des} \cdot s_i$$
+where $p_i$ is the strength factor (Section 6.2). The desired-speed direction $\mathbf{e}_i$ depends on the navigation state: in normal navigation it points to the current target $\mathbf{x}_{\text{target}}$ (current waypoint, interest point or destination):
 
-The unit vector $\mathbf{e}_i$ depends on the operating mode:
-- **Path-following mode**: $\mathbf{e}_i = \frac{\mathbf{x}_{target} - \mathbf{x}_i}{\|\mathbf{x}_{target} - \mathbf{x}_i\|}$, pointing to the current path waypoint
-- **Inertia mode**: $\mathbf{e}_i = \mathbf{d}_i^{move}$, using the actual movement direction
-- **Exploration mode (with guide point)**: $\mathbf{e}_i = 0.6 \mathbf{d}_i^{move} + 0.4 \frac{\mathbf{x}_{guide} - \mathbf{x}_i}{\|\mathbf{x}_{guide} - \mathbf{x}_i\|}$, blending inertia and guidance
+$$\mathbf{e}_i = \frac{\mathbf{x}_{\text{target}} - \mathbf{x}_i}{\left\|\mathbf{x}_{\text{target}} - \mathbf{x}_i\right\|}$$
 
-| Parameter | Symbol | Unit | Description | Default | Range |
-|-----------|--------|------|-------------|---------|-------|
-| Desired speed | $v_i^{des}$ | $\mathrm{m/s}$ | Pedestrian desired walking speed | 1.3 | [0.1, 5.0] |
-| Relaxation time | $\tau_i$ | $\mathrm{s}$ | Characteristic time to adjust speed | 0.5 | [0.01, 10.0] |
-| Strength factor | $s_i$ | -- | Waypoint attraction coefficient | 1.0 | [0.01, 10.0] |
-| Movement direction | $\mathbf{d}_i^{move}$ | -- | Normalized actual movement direction | -- | -- |
+In the inertia state $\mathbf{e}_i = \mathbf{d}_i^{\text{move}}$; in exploring mode with inertia and an active guide point, the desired velocity blends the inertia and guide directions (Section 4.2). Note that $p_i$ scales both the desired velocity and the driving-force gain, so the strength factor affects the effective driving stiffness through $p_i^2$.
+
+| Parameter | Symbol | Unit | Default | Description |
+|:---|:---:|:---:|:---:|:---|
+| Desired speed | $v_i^{\text{des}}$ | m/s | 1.3 | Unconstrained walking speed; typical [0.5, 2.0] |
+| Maximum speed | $v_i^{\max}$ | m/s | 2.5 | Speed limit; up to 5 for running |
+| Relaxation time | $\tau_i$ | s | 0.5 | Acceleration/deceleration time constant |
+| Strength factor | $p_i$ | — | 1.0 | Attractiveness scaling of the current leg (interest point or destination) |
 
 ### 2.3 Obstacle Repulsion Force
 
-Obstacles exert an exponentially decaying repulsive force on agents:
+Obstacle boundaries exert a short-range exponential repulsion:
 
-$$\mathbf{f}_{ij}^{obs} = A_j \cdot \exp\left( -\frac{d_{ij}^{eff}}{B_j} \right) \cdot \mathbf{n}_{ij}$$
+$$\mathbf{f}_i^{\text{obs}} = \sum_j A_j \exp\!\left(-\frac{d_{ij}^{\text{eff}}}{B_j}\right)\mathbf{n}_{ij}$$
 
-Effective distance:
+$$d_{ij}^{\text{eff}} = \max\!\left(d_{ij} - r_i,\; 0.001\right)$$
 
-$$d_{ij}^{eff} = \max\left( d_{ij} - r_i, \; 0.001 \right)$$
+where $d_{ij}$ is the distance from the agent centre to the closest point on the obstacle curve, $r_i$ the body radius and $\mathbf{n}_{ij}$ the unit vector from that closest point to the agent centre. When the agent overlaps the obstacle ($d_{ij} \leq r_i$), the effective distance is 0.001 m, so the repulsion reaches $A_j e^{-0.001/B_j} \approx A_j$ and prevents further penetration. Obstacle curves must be closed polylines drawn counter-clockwise so that the normal and interior conventions are consistent.
 
-| Parameter | Symbol | Unit | Description | Default | Range |
-|-----------|--------|------|-------------|---------|-------|
-| Obstacle repulsion strength | $A_j$ | $\mathrm{N}$ | Maximum repulsive force from obstacle | 500 | [0, 10000] |
-| Obstacle effect distance | $B_j$ | $\mathrm{m}$ | Effective range of repulsion | 0.2 | [0.01, 10.0] |
-| Agent body radius | $r_i$ | $\mathrm{m}$ | Pedestrian body cylinder radius | 0.3 | [0.05, 2.0] |
-| Agent-obstacle distance | $d_{ij}$ | $\mathrm{m}$ | Distance from agent center to obstacle nearest point | -- | -- |
-| Unit direction | $\mathbf{n}_{ij}$ | -- | Unit vector from obstacle to agent | -- | -- |
+| Parameter | Symbol | Unit | Default | Description |
+|:---|:---:|:---:|:---:|:---|
+| Obstacle repulsion strength | $A_j$ | N | 500 | Repulsion magnitude near contact |
+| Obstacle effect distance | $B_j$ | m | 0.2 | Decay length, controlling the thickness of the "perceived boundary" |
+| Body radius | $r_i$ | m | 0.3 | Equivalent cylinder radius of the agent |
 
-> **Note:** Obstacle curves must be closed polylines drawn counterclockwise. The repulsive force acts along the normal direction of the obstacle offset curve.
+### 2.4 Pedestrian Interaction Force
 
-### 2.4 Social Force (Pedestrian Interaction)
+Agent–agent interaction uses a piecewise exponential form with three regimes according to overlap and distance; the interaction range is $10\,\tilde{d}_{ij}$ (with $\tilde{d}_{ij} = r_i + r_j$ the sum of the two radii), beyond which the weak repulsion is negligible:
 
-Inter-pedestrian repulsion is divided into three intensity tiers, with detection range $10 \times d_{min}$:
+**① Body overlap ($d_{ij} < \tilde{d}_{ij}$, $d_{\text{eff}} < 0$)** — elastic-compression strong repulsion:
 
-$$d_{min} = r_i + r_j$$
+$$\mathbf{f}_{ij}^{\text{strong}} = \frac{A_i + A_j}{2}\exp\!\left(\frac{-d_{\text{eff}}}{l_o}\right)\mathbf{n}_{ij}, \qquad l_o = 0.1\ \text{m}$$
 
-$$d_{eff} = d_{ij} - d_{min}$$
+where $d_{\text{eff}} = d_{ij} - \tilde{d}_{ij}$ and the overlap is $-d_{\text{eff}} = \tilde{d}_{ij} - d_{ij}$. The characteristic length $l_o = 0.1$ m represents the short-range restitution scale of body compression.
 
-**Tier 1 — Strong repulsion (body overlap, $d_{eff} < 0$):**
+**② Close range ($\tilde{d}_{ij} \leq d_{ij} < 2\tilde{d}_{ij}$)** — medium repulsion:
 
-$$\mathbf{f}_{ij}^{soc,strong} = \frac{A_i + A_j}{2} \cdot \exp\left( \frac{-d_{eff}}{0.1} \right) \cdot \mathbf{n}_{ij}$$
+$$\mathbf{f}_{ij}^{\text{med}} = \frac{A_i + A_j}{2}\exp\!\left(-\frac{d_{ij}}{\tilde{d}_{ij}}\right)\mathbf{n}_{ij}$$
 
-**Tier 2 — Medium repulsion (close range, $d_{min} \leq d_{ij} < 2d_{min}$):**
+**③ Social distance ($2\tilde{d}_{ij} \leq d_{ij} < 10\tilde{d}_{ij}$)** — weak repulsion:
 
-$$\mathbf{f}_{ij}^{soc,med} = \frac{A_i + A_j}{2} \cdot \exp\left( -\frac{d_{ij}}{d_{min}} \right) \cdot \mathbf{n}_{ij}$$
+$$\mathbf{f}_{ij}^{\text{weak}} = A_i \exp\!\left(-\frac{d_{ij}}{2\tilde{d}_{ij}}\right)\mathbf{n}_{ij}$$
 
-**Tier 3 — Weak repulsion (social distance, $2d_{min} \leq d_{ij} < 10d_{min}$):**
+The direction $\mathbf{n}_{ij}$ points from agent $j$ to agent $i$. The three branches are continuous in magnitude at the regime boundaries but not continuously differentiable (at $d_{ij}=\tilde{d}_{ij}$ branches ② and ③ give $\frac{A_i+A_j}{2}e^{-1}$ and $A_i e^{-0.5}$ respectively); this is a piecewise empirical construction.
 
-$$\mathbf{f}_{ij}^{soc,weak} = A_i \cdot \exp\left( -\frac{d_{ij}}{2d_{min}} \right) \cdot \mathbf{n}_{ij}$$
+| Parameter | Symbol | Unit | Default | Description |
+|:---|:---:|:---:|:---:|:---|
+| Agent repulsion strength | $A_i$ | N | 3.0 | Individual social repulsion magnitude |
+| Inter-agent distance | $d_{ij}$ | m | — | Euclidean distance between centres |
+| Sum of radii | $\tilde{d}_{ij}$ | m | 0.6 | $r_i + r_j$ |
+| Overlap characteristic length | $l_o$ | m | 0.1 | Repulsion decay scale under body overlap |
 
-| Parameter | Symbol | Unit | Description | Default | Range |
-|-----------|--------|------|-------------|---------|-------|
-| Agent repulsion strength | $A_i$ | $\mathrm{N}$ | Social repulsion strength of agent $i$ | 5.0 | [0.1, 100.0] |
-| Inter-agent distance | $d_{ij}$ | $\mathrm{m}$ | Euclidean distance between agents $i$ and $j$ | -- | -- |
-| Minimum body distance | $d_{min}$ | $\mathrm{m}$ | Sum of two agents' body radii | -- | -- |
-| Effective spacing | $d_{eff}$ | $\mathrm{m}$ | Distance outside body cylinders (negative = overlap) | -- | -- |
+### 2.5 Damping and Speed Limit
 
-> **Physical interpretation:** The exponential denominator $0.1\,\mathrm{m}$ is the overlap decay characteristic length, reflecting the short-range repulsion of body elastic compression.
+Damping represents environmental friction and energy dissipation, making velocity decay exponentially without driving:
 
-### 2.5 Damping Force
+$$\mathbf{f}_i^{\text{damp}} = -\mu\,\mathbf{v}_i$$
 
-Models environmental friction and energy dissipation:
+| Parameter | Symbol | Unit | Default | Description |
+|:---|:---:|:---:|:---:|:---|
+| Damping coefficient | $\mu$ | kg/s | 0.5 | Velocity dissipation coefficient |
 
-$$\mathbf{f}_i^{damp} = -\mu \cdot \mathbf{v}_i$$
+The maximum-speed constraint is imposed after the velocity update:
 
-| Parameter | Symbol | Unit | Description | Default | Range |
-|-----------|--------|------|-------------|---------|-------|
-| Damping coefficient | $\mu$ | $\mathrm{N \cdot s/m}$ or $\mathrm{kg/s}$ | Velocity attenuation coefficient | 0.5 | [0, 1.0] |
+$$\left\|\mathbf{v}_i(t+\Delta t)\right\| = \min\!\left(\left\|\mathbf{v}_i(t+\Delta t)\right\|,\; v_i^{\max}\right)$$
 
-### 2.6 Speed Limitation
+### 2.6 Time Discretization and Stepping
 
-Agent velocity is clamped to the maximum speed:
-
-$$\|\mathbf{v}_i\| = \min\left( \|\mathbf{v}_i\|, \; v_i^{max} \right)$$
-
-| Parameter | Symbol | Unit | Description | Default | Range |
-|-----------|--------|------|-------------|---------|-------|
-| Maximum speed | $v_i^{max}$ | $\mathrm{m/s}$ | Upper bound on agent speed | 2.5 | [0.5, 10.0] |
+The simulation advances in discrete time steps, each representing $\Delta t$ (Time Per Step) of physical time, with a fixed number of steps per solution iteration. With all forces evaluated at the same instant (explicit scheme), the step should be much smaller than the minimum of $\tau_i$ and the damping time $m_i/\mu$. The defaults $\Delta t = 0.1$ s and $\tau_i = 0.5$ s satisfy $\Delta t < \tau_i$.
 
 ---
 
-## 3. Path Planning Model (Visibility Graph + A\*)
+## 3 Global Path Planning (Visibility Graph + A\*)
 
-### 3.1 Algorithm Pipeline
+In path-following mode a global shortest path from the start through the interest points to the destination is computed offline for each agent (or spawn point), and followed waypoint by waypoint.
 
-Path-following mode uses the visibility graph method combined with the A\* algorithm to compute a global shortest path from start to destination via waypoints:
+### 3.1 Obstacle Offset and Visibility Graph
 
-1. **Obstacle offset**: Offset obstacle contours outward by $\delta_{nav}$ to generate a navigation safety boundary
-2. **Vertex collection**: Gather start, waypoints, destination, and all offset obstacle vertices
-3. **Visibility graph construction**: Connect all mutually visible vertex pairs (lines that do not intersect obstacle offset curves internally)
-4. **A\* search**: Search for shortest path using Euclidean heuristic $h(\mathbf{x}) = \|\mathbf{x} - \mathbf{x}_{goal}\|$
+1. **Navigation offset**: each obstacle curve is offset outward by $\delta_{\text{nav}}$ to form a safety boundary; on failure the original curve is used;
+2. **Vertex set**: the start, interest points, destination and the vertices of the offset curves are collected;
+3. **Visible edges**: for every vertex pair $(u,v)$ the segment is tested for **internal intersection** with any offset curve; visible pairs become undirected edges weighted by Euclidean distance;
+4. **A\* search**: with the Euclidean heuristic
 
-### 3.2 Path Segmentation
+$$h(\mathbf{x}) = \left\|\mathbf{x} - \mathbf{x}_{\text{goal}}\right\|$$
 
-When multiple points of interest exist, the waypoint connection order depends on the POI visit mode:
+the shortest path is found in the graph and converted into a polyline.
 
-**Auto mode (`UseIndexOrder = false`, default)**: POIs are sorted by ascending straight-line distance from the start point:
+| Parameter | Symbol | Unit | Default | Description |
+|:---|:---:|:---:|:---:|:---|
+| Navigation offset | $\delta_{\text{nav}}$ | m | 0.5 | Outward safety margin of obstacles |
 
-$$\mathrm{waypoints} = [\mathbf{x}_{start}, \; \mathrm{sort}(\mathbf{x}_{POI}, \|\cdot - \mathbf{x}_{start}\|), \; \mathbf{x}_{end}]$$
+### 3.2 Visibility Test
 
-**Index-order mode (`UseIndexOrder = true`)**: POIs are visited strictly in the original input list order:
+Edge validity is confirmed by two complementary checks:
 
-$$\mathrm{waypoints} = [\mathbf{x}_{start}, \; \mathbf{x}_{POI}^{(0)}, \; \mathbf{x}_{POI}^{(1)}, \; \dots, \; \mathbf{x}_{end}]$$
+- **Curve intersection test**: Rhino `Intersection.CurveCurve` is used; the edge is rejected only if an internal intersection exists (endpoint touching is ignored with a vertex tolerance of 0.1);
+- **Interior sample test**: the segment is sampled at $1/4$, $1/2$ and $3/4$; if any sample lies inside an offset obstacle curve the edge is rejected.
 
-Each segment is independently solved via A\*, with duplicate points at junctions removed. Index-order mode also supports return-trip order control: when `KeepReturnOrder = false` (default), the return trip visits POIs in reverse order; when `KeepReturnOrder = true`, the return trip follows the same order as the forward trip.
+### 3.3 Target Sequence and Visit Order
 
-### 3.3 Visibility Test
+With multiple interest points the path is solved leg by leg and concatenated (duplicate junction points removed). The target sequence depends on the interest-point visit mode:
 
-Connection validity is determined by dual testing:
-- **Curve intersection test**: Using Rhino `CurveCurve` intersection, excluding endpoint intersections
-- **Sampling test**: Sampling at $0.25,\, 0.5,\, 0.75$ along the connection to check if any sample point lies inside an obstacle
+**Automatic mode (default)**: interest points are sorted in ascending straight-line distance from the start:
 
-| Parameter | Symbol | Unit | Description | Default | Range |
-|-----------|--------|------|-------------|---------|-------|
-| Navigation offset | $\delta_{nav}$ | $\mathrm{m}$ | Obstacle safety boundary offset distance | 0.5 | [0, 5.0] |
+$$\mathcal{W} = \left[\mathbf{x}_{\text{start}},\; \operatorname{sort}\left(\mathcal{P}_{\text{POI}},\; \|\cdot - \mathbf{x}_{\text{start}}\|\right),\; \mathbf{x}_{\text{end}}\right]$$
 
----
+**Index-order mode**: interest points are visited strictly in the order of the input list:
 
-## 4. Autonomous Exploration Behavior Model
+$$\mathcal{W} = \left[\mathbf{x}_{\text{start}},\; \mathbf{x}_{\text{POI}}^{(0)},\; \mathbf{x}_{\text{POI}}^{(1)},\; \dots,\; \mathbf{x}_{\text{end}}\right]$$
 
-### 4.1 Behavior Overview
+In index-order mode the return-trip order can also be controlled: returning agents either keep the forward order or reverse it (visiting the last-visited interest point first).
 
-In exploration mode, agents navigate in real time based on local perception without relying on precomputed paths. Core mechanisms include:
-- **Guide point system**: Detects obstacle vertices within the vision cone as navigation guide points
-- **Inertia effect**: After reaching a guide point, inertia is activated to maintain the original movement direction for several steps
-- **Dynamic obstacle avoidance**: Detects obstacles ahead in real time and switches to guide-point navigation
+### 3.4 Path Following
 
-### 4.2 Guide Point Detection
+An agent starts at waypoint 0 with the current index set to 1. Every time step, the distance to the current waypoint is checked: if it is below the guide threshold $\delta_{\text{guide}}$, the index advances to the next waypoint and an inertia counter $T_{\text{inertia}}$ (steps) is activated. During inertia the desired direction is the actual movement direction (not the waypoint direction), giving a smooth turn at corners instead of an instantaneous change of heading; when the counter reaches zero the agent resumes steering toward the new waypoint.
 
-Finds the nearest obstacle vertex within the agent's vision cone:
-
-$$\theta = \arccos\left( \mathbf{d}_i^{move} \cdot \frac{\mathbf{x}_{vertex} - \mathbf{x}_i}{\|\mathbf{x}_{vertex} - \mathbf{x}_i\|} \right) \leq \frac{\alpha_i}{2}$$
-
-$$d_{vertex} \leq D_i^{view}, \quad d_{vertex} \geq 0.5 r_i$$
-
-| Parameter | Symbol | Unit | Description | Default | Range |
-|-----------|--------|------|-------------|---------|-------|
-| View angle | $\alpha_i$ | $\mathrm{rad}$ | Agent vision cone full angle | $\pi$ (180°) | [0, $2\pi$] |
-| View distance | $D_i^{view}$ | $\mathrm{m}$ | Maximum visible distance | 20.0 | [0.1, 100.0] |
-
-### 4.3 Inertia-Guidance Velocity Composition
-
-When inertia is active, the desired velocity is a weighted blend of inertia and guidance directions:
-
-$$\mathbf{v}^{desired} = 0.6 \cdot \mathbf{v}^{inertia} + 0.4 \cdot \mathbf{v}^{guide}$$
-
-where:
-
-$$\mathbf{v}^{inertia} = \mathbf{d}_i^{move} \cdot v_i^{des} \cdot s_i$$
-
-$$\mathbf{v}^{guide} = \frac{\mathbf{x}_{guide} - \mathbf{x}_i}{\|\mathbf{x}_{guide} - \mathbf{x}_i\|} \cdot v_i^{des} \cdot s_i$$
-
-> **Weight rationale:** The 0.6/0.4 inertia/guidance weight ensures motion continuity and prevents agents from jittering between guide points.
-
-### 4.4 Obstacle Collision Detection
-
-Detects whether the line from the agent to its target intersects any obstacle offset curve (excluding endpoints):
-
-$$\mathrm{blocked} = \mathrm{Intersection}(\overline{\mathbf{x}_i \mathbf{x}_{target}}, \; \mathrm{Offset}(\mathrm{Obstacle}, r_i)) \neq \emptyset$$
-
-When blocked, guide-point navigation is activated; when clear, the guide point is cleared and the agent proceeds directly to the target.
+| Parameter | Symbol | Unit | Default | Description |
+|:---|:---:|:---:|:---:|:---|
+| Guide threshold | $\delta_{\text{guide}}$ | m | 1.0 | Distance at which a waypoint counts as reached |
+| Inertia duration | $T_{\text{inertia}}$ | steps | 15 | Steps of direction persistence after reaching a waypoint |
 
 ---
 
-## 5. Hybrid Mode
+## 4 Exploring Behaviour Model
 
-### 5.1 Mode Allocation
+Exploring mode requires no precomputed path: agents decide their direction in real time from local visual information and inertia, mimicking pedestrians who wander without a fixed route.
 
-Behavioral mode allocation is controlled by the `WanderRatio` parameter:
+### 4.1 Guide-Point Detection
 
-$$\mathrm{mode}_i = \begin{cases} \text{PathFollowing} & \text{if } \xi_i \geq W_R \\[8pt] \text{Exploring} & \text{if } \xi_i < W_R \end{cases}$$
+When the straight path from the agent to the current target (interest point or destination) is blocked by an obstacle, or the agent is stuck, the nearest vertex of the offset obstacle curves inside the visual cone is searched as the guide point $\mathbf{x}_{\text{guide}}$. A candidate vertex must satisfy:
 
-where $\xi_i \sim U(0,1)$ is a uniform random number assigned at agent spawn.
+$$\arccos\!\left(\mathbf{d}_i^{\text{move}} \cdot \frac{\mathbf{x}_v - \mathbf{x}_i}{\|\mathbf{x}_v - \mathbf{x}_i\|}\right) \leq \frac{\alpha_i}{2}$$
 
-| Parameter | Symbol | Unit | Description | Default | Range |
-|-----------|--------|------|-------------|---------|-------|
-| Wander ratio | $W_R$ | -- | Fraction of agents in exploration mode | 0.0 | [0, 1.0] |
+$$0.5\,r_i \leq \left\|\mathbf{x}_v - \mathbf{x}_i\right\| \leq D_i^{\text{view}}$$
 
-- $W_R = 0$: All agents use path-following mode
-- $W_R = 1$: All agents use exploration mode
-- $0 < W_R < 1$: Randomly allocated by proportion
+i.e. the vertex lies ahead of the movement direction within the visual half-angle $\alpha_i/2$ and visual distance $D_i^{\text{view}}$, yet not closer than $0.5 r_i$ (preventing a guide point at the agent's own position). The nearest qualifying vertex is selected.
 
----
+| Parameter | Symbol | Unit | Default | Description |
+|:---|:---:|:---:|:---:|:---|
+| Field-of-view angle | $\alpha_i$ | rad | $\pi$ | Total cone angle (default 180°) |
+| Visual distance | $D_i^{\text{view}}$ | m | 20.0 | Maximum visible distance |
+| Guide threshold | $\delta_{\text{guide}}$ | m | 1.0 | Distance at which a guide point triggers inertia |
 
-## 6. Points of Interest and Dwell Behavior
+### 4.2 Inertia Mechanism and Velocity Blending
 
-### 6.1 POI Visit Mechanism
+When the distance to the guide point falls below $\delta_{\text{guide}}$, the guide point is released and inertia is activated (counter set to $T_{\text{inertia}}$). During inertia the desired velocity blends the inertia and guide directions:
 
-POI visits support two modes, controlled by the `UseIndexOrder` parameter:
+$$\mathbf{v}^{\text{des}} = 0.6\,\mathbf{v}^{\text{inertia}} + 0.4\,\mathbf{v}^{\text{guide}}$$
 
-**Auto mode (`UseIndexOrder = false`, default)**: POIs are sorted by ascending straight-line distance from the start point, using a greedy nearest-neighbor strategy:
+$$\mathbf{v}^{\text{inertia}} = \mathbf{d}_i^{\text{move}}\,v_i^{\text{des}}\,p_i, \qquad \mathbf{v}^{\text{guide}} = \frac{\mathbf{x}_{\text{guide}} - \mathbf{x}_i}{\|\mathbf{x}_{\text{guide}} - \mathbf{x}_i\|}\,v_i^{\text{des}}\,p_i$$
 
-$$\mathrm{POI}_{sorted} = \mathrm{sort}(\{\mathbf{x}_{POI}\}, \; \|\cdot - \mathbf{x}_{start}\|)$$
+The 0.6/0.4 weights express an "inertia-first, guidance-corrected" local navigation strategy that prevents oscillation between adjacent guide points. When at most 5 inertia steps remain, the guide point is unloaded early and only the inertia term remains, giving a smooth end to the obstacle-avoidance manoeuvre; at zero the inertia state is cleared and direct steering toward the target resumes.
 
-**Index-order mode (`UseIndexOrder = true`)**: POIs are visited strictly in the original input list order without re-sorting.
+### 4.3 Obstacle Detection
 
-When an agent reaches a POI (distance $< r_{interest}$), it enters a dwell state:
-- Dwell counter initialized to `StayDuration`
-- Each step attempts to leave with probability $p_{leave}$
-- If the dwell counter reaches zero, the agent is forced to leave
+In exploring mode an avoidance manoeuvre is triggered when the segment from the agent position to the current target has an internal intersection with any obstacle offset curve offset by $r_i$:
 
-#### Return-Trip Order Control
+$$\text{blocked} = \mathrm{InternalIntersection}\!\left(\overline{\mathbf{x}_i \mathbf{x}_{\text{target}}},\; \mathrm{Offset}(\text{Obstacle}, r_i)\right) \neq \varnothing$$
 
-When index-order mode is enabled, the `KeepReturnOrder` parameter controls the return-trip POI visit order (only effective when `Add Return Trip = true`):
+If blocked, the guide-point search is performed and the agent steers toward the guide point; if the path is clear no guide point is used and the agent moves straight to the target. Note that exploring mode uses the agent radius $r_i$ for collision detection and the navigation offset $\delta_{\text{nav}}$ for guide-point candidates.
 
-| Parameter | Default | Forward Visit | Return Visit |
-|-----------|---------|---------------|--------------|
-| `KeepReturnOrder = false` | default | 0 → 1 → 2 | 2 → 1 → 0 (reversed) |
-| `KeepReturnOrder = true` | | 0 → 1 → 2 | 0 → 1 → 2 (same as forward) |
+### 4.4 Stuck Detection and Recovery
 
-### 6.2 Dwell Parameters
+**Detection**: the displacement within $T_{\text{stay}} + 10$ time steps falls below $\epsilon_{\text{stuck}}$:
 
-| Parameter | Symbol | Unit | Description | Default | Range |
-|-----------|--------|------|-------------|---------|-------|
-| POI strength | $s_{interest}$ | -- | Attraction coefficient of POI | 1.0 | [0.01, 10.0] |
-| POI radius | $r_{interest}$ | $\mathrm{m}$ | Distance threshold for POI arrival | 1.0 | [0.01, 10.0] |
-| Stay duration | $T_{stay}$ | steps | Maximum dwell time at POI | 5 | [0, 1000] |
-| Leave probability | $p_{leave}$ | -- | Per-step probability of leaving | 0.05 | [0, 1.0] |
-| Destination strength | $s_{dest}$ | -- | Attraction coefficient of destination | 1.0 | [0.01, 10.0] |
-| Destination radius | $r_{dest}$ | $\mathrm{m}$ | Distance threshold for destination arrival | 1.0 | [0.01, 10.0] |
+$$\left\|\mathbf{x}_i(t) - \mathbf{x}_i(t - T_{\text{stay}} - 10)\right\| < \epsilon_{\text{stuck}}$$
 
-> **Note:** `GetCurrentStrengthFactor()` returns the POI strength when the agent has unvisited POIs; otherwise returns the destination strength.
+with $\epsilon_{\text{stuck}} = 0.1$ m in path-following mode and $\epsilon_{\text{stuck}} = 0.5\,r_i$ in exploring mode.
 
-### 6.3 Visit Order Control Parameters
+**Recovery**:
 
-| Parameter | Symbol | Unit | Description | Default | Range |
-|-----------|--------|------|-------------|---------|-------|
-| Use Index Order | `IO` | -- | `false`=auto sort by distance, `true`=by input index order | false | {false, true} |
-| Keep Return Order | `KRO` | -- | `false`=reverse on return (default), `true`=same as forward; only effective when `IO = true` | false | {false, true} |
+- **Exploring mode**: once flagged as stuck, the guide-point search is repeated until sufficient displacement is detected, then the flag clears automatically;
+- **Path-following mode**: the nearest visible waypoint within view is selected as recovery target $\mathbf{x}_{\text{rec}}$ and the agent is driven toward it with the destination strength; on arrival normal path following resumes; if $N_{\text{recover}}$ steps elapse without arrival, the stuck flag is forcibly cleared and the original path following restored.
+
+| Parameter | Symbol | Unit | Default | Description |
+|:---|:---:|:---:|:---:|:---|
+| Recovery step limit | $N_{\text{recover}}$ | steps | 25 | Maximum recovery attempts in path-following mode |
 
 ---
 
-## 7. Stuck Detection and Recovery
+## 5 Hybrid Mode
 
-### 7.1 Detection Condition
+Hybrid mode allocates the two navigation mechanisms proportionally within one population. At generation each agent draws a uniform random number $\xi_i \sim U(0,1)$ and is classified by the wander ratio $W_R$:
 
-An agent is marked as stuck when its displacement over $T_{stay} + 10$ steps is below a threshold:
+$$\text{mode}_i = \begin{cases} \text{Exploring}, & \xi_i < W_R \\ \text{PathFollowing}, & \xi_i \geq W_R \end{cases}$$
 
-$$\|\mathbf{x}_i(t) - \mathbf{x}_i(t - T_{stay} - 10)\| < \epsilon_{stuck}$$
+| Parameter | Symbol | Unit | Default | Description |
+|:---|:---:|:---:|:---:|:---|
+| Wander ratio | $W_R$ | — | 0.0 | $W_R=0$: all path-following; $W_R=1$: all exploring |
 
-| Mode | Threshold $\epsilon_{stuck}$ | Description |
-|------|:---:|:---|
-| Path Following | $0.1\,\mathrm{m}$ | Fixed threshold |
-| Exploring | $0.5 \times r_i$ | Proportional to agent radius |
-
-### 7.2 Recovery Mechanism
-
-Recovery procedure for path-following mode:
-1. Find the nearest path point within the vision cone as `RecoveryTarget`
-2. Drive the agent toward the recovery point with destination strength
-3. Upon reaching the recovery point, the stuck state is released and normal path following resumes
-4. If the recovery point is not reached within `RecoverySteps` steps, the stuck state is forcefully released
-
-| Parameter | Symbol | Unit | Description | Default | Range |
-|-----------|--------|------|-------------|---------|-------|
-| Recovery steps | $N_{recover}$ | steps | Maximum recovery attempt steps | 25 | [0, 1000] |
-
-Recovery for exploration mode:
-- `IsStuck = true` triggers guide point re-search
-- Automatically released when sufficient displacement is detected
+Exploring and path-following agents share the same social force field and repel one another, so the hybrid mode can be used to study interference between purposeful pedestrian streams and wandering pedestrians.
 
 ---
 
-## 8. Spawn and Scheduling System
+## 6 Interest Points, Dwelling Behaviour and Destination
 
-### 8.1 Agent Spawning
+### 6.1 Arrival, Dwelling and Departure
 
-Each spawn point produces agents at fixed intervals:
+Interest points are optional intermediate targets visited in the order of the path legs. When the distance to an interest point falls below $r_{\text{interest}}$, the agent enters the dwelling state, which is a **stochastic waiting process**:
 
-$$t_{spawn}^{next} = t_{spawn}^{prev} + \Delta t_{spawn}$$
+1. The dwell counter $c_i$ starts at 0 and increases every time step; meanwhile the velocity is zero, the position is frozen and the motion update is skipped;
+2. Each step the agent leaves independently with probability $p_{\text{leave}}$;
+3. If $c_i \geq T_{\text{stay}}$ the agent leaves forcibly.
 
-| Parameter | Symbol | Unit | Description | Default | Range |
-|-----------|--------|------|-------------|---------|-------|
-| Spawn interval | $\Delta t_{spawn}$ | steps | Interval between consecutive spawns from the same point | 50 | [0, 10000] |
-| Max agents | $N_{max}$ | -- | Maximum number of simultaneously active agents | 20 | [1, 10000] |
+The dwell duration $T$ therefore follows a truncated geometric distribution:
 
-### 8.2 Generator Parameters
+$$P(T = k) = (1 - p_{\text{leave}})^{k} p_{\text{leave}}, \quad k = 0, \dots, T_{\text{stay}}-1; \qquad P(T = T_{\text{stay}}) = (1 - p_{\text{leave}})^{T_{\text{stay}}}$$
 
-| Parameter | Symbol | Unit | Description | Default | Range |
-|-----------|--------|------|-------------|---------|-------|
-| Agent mass | $m$ | $\mathrm{kg}$ | Pedestrian mass | 65.0 | [1.0, 500.0] |
-| Desired speed | $v^{des}$ | $\mathrm{m/s}$ | Normal walking desired speed | 1.3 | [0.1, 5.0] |
-| Maximum speed | $v^{max}$ | $\mathrm{m/s}$ | Speed upper bound | 2.5 | [0.5, 10.0] |
-| Body radius | $r$ | $\mathrm{m}$ | Pedestrian body cylinder radius | 0.3 | [0.05, 2.0] |
-| Repulsion strength | $A$ | $\mathrm{N}$ | Social repulsion strength | 5.0 | [0.1, 100.0] |
-| View angle | $\alpha$ | $\mathrm{rad}$ | Vision cone full angle | $\pi$ | [0, $2\pi$] |
-| View distance | $D^{view}$ | $\mathrm{m}$ | Maximum visible distance | 20.0 | [0.1, 100.0] |
-| Relaxation time | $\tau$ | $\mathrm{s}$ | Driving force response time constant | 0.5 | [0.01, 10.0] |
+with expected dwell $\mathbb{E}[T] = \sum_{k=0}^{T_{\text{stay}}-1} (1-p_{\text{leave}})^k = \frac{1-(1-p_{\text{leave}})^{T_{\text{stay}}}}{p_{\text{leave}}}$. After leaving, the agent is flagged as "just left the interest point" and advances to the next interest point (or destination), preventing immediate re-triggering of arrival at the same point.
 
----
+Agents reaching the destination (distance below $r_{\text{dest}}$) are removed from the simulation.
 
-## 9. Evacuation Analysis
+| Parameter | Symbol | Unit | Default | Description |
+|:---|:---:|:---:|:---:|:---|
+| Interest strength | $s_{\text{interest}}$ | — | 1.0 | Strength factor while heading to an interest point |
+| Interest radius | $r_{\text{interest}}$ | m | 1.0 | Arrival threshold at an interest point |
+| Stay duration | $T_{\text{stay}}$ | steps | 5 | Maximum dwell steps |
+| Leave probability | $p_{\text{leave}}$ | — | 0.05 | Independent per-step departure probability |
+| Destination strength | $s_{\text{dest}}$ | — | 1.0 | Strength factor while heading to the destination |
+| Destination radius | $r_{\text{dest}}$ | m | 1.0 | Arrival threshold at the destination |
 
-### 9.1 Evacuation Criterion
+### 6.2 Strength Factor
 
-Evacuation areas are defined by closed polylines. When the number of agents inside the evacuation area falls below the target value, the evacuation time is recorded:
+The strength factor is determined by the current leg: $s_{\text{interest}}$ while unvisited interest points remain, otherwise $s_{\text{dest}}$. Since it scales both the desired velocity and the driving-force gain, it can express different attractiveness of different legs (e.g. a shopping street versus an ordinary corridor).
 
-$$N_{remain}(t) \leq N_{target} = \lceil N_{initial} \cdot (1 - \eta_{evac}) \rceil$$
+### 6.3 Return Trips
 
-$$t_{evac} = n_{step} \cdot \Delta t$$
-
-| Parameter | Symbol | Unit | Description | Default | Range |
-|-----------|--------|------|-------------|---------|-------|
-| Evacuation ratio | $\eta_{evac}$ | -- | Required fraction of evacuated agents | 0.95 | [0, 1.0] |
-| Evacuation time | $t_{evac}$ | $\mathrm{s}$ | Time to reach evacuation ratio | -- | -- |
+The destination setting can create a returning agent alongside each forward agent. The return path is the reverse of the forward path: it starts at the forward destination, ends at the original start, and the interest-point sequence is reversed or preserved according to Section 3.3.
 
 ---
 
-## 10. Input/Output Ports
+## 7 Agent Generation and Scheduling
 
-### 10.1 Agent Generator (`Start`) — Agent Generation
+Each spawn point defines a "template agent"; during simulation new agents are emitted at that point every spawn interval $\Delta t_{\text{spawn}}$ (steps):
 
-| Port | Name | Type | Required | Description |
-|------|------|------|----------|-------------|
-| 0 | `SP` | Point | **Yes** | Starting position (spawn point coordinate) |
-| 1 | `M` | Number | No | Mass $m$ [kg] (default 65.0) |
-| 2 | `Vd` | Number | No | Desired speed $v^{des}$ [m/s] (default 1.3) |
-| 3 | `Vmax` | Number | No | Maximum speed $v^{max}$ [m/s] (default 2.5) |
-| 4 | `R` | Number | No | Body radius $r$ [m] (default 0.3) |
-| 5 | `RS` | Number | No | Repulsion strength $A$ [N] (default 5.0) |
-| 6 | `VA` | Number | No | View angle $\alpha$ [rad] (default $\pi$) |
-| 7 | `VD` | Number | No | View distance $D^{view}$ [m] (default 20.0) |
-| 8 | `DI` | Integer | No | Spawn interval $\Delta t_{spawn}$ [steps] (default 50) |
-| 9 | `RT` | Number | No | Relaxation time $\tau$ [s] (default 0.5) |
+$$\Delta t_{\text{spawn}} : \quad \text{one agent every } \Delta t_{\text{spawn}} \text{ steps}, \quad t_{\text{spawn}}^{(0)} = \mathrm{rand}(0, \Delta t_{\text{spawn}})$$
 
-**Output:** Agent object (`A`)
+The first release is randomized uniformly in $[0, \Delta t_{\text{spawn}}]$ so that several spawn points do not release agents in synchrony (which would be unrealistic). The concurrent population is limited by $N_{\max}$. New agents inherit all physical and perceptual parameters of the template, start with zero velocity and zero movement direction, and are bound to the precomputed path of their spawn point.
 
-### 10.2 Destination (`End`) — Destination Setting
-
-| Port | Name | Type | Required | Description |
-|------|------|------|----------|-------------|
-| 0 | `A` | Generic | **Yes** | Agent object list |
-| 1 | `DP` | Point | **Yes** | Destination coordinate |
-| 2 | `SF` | Number | No | Destination strength coefficient $s_{dest}$ (default 1.0) |
-| 3 | `R` | Number | No | Arrival radius $r_{dest}$ [m] (default 1.0) |
-| 4 | `RT` | Boolean | No | Add return-trip agents (default false) |
-
-**Output:** Updated Agent list (`A`)
-
-### 10.3 Interest Point (`Interest`) — Point of Interest Setting
-
-| Port | Name | Type | Required | Description |
-|------|------|------|----------|-------------|
-| 0 | `A` | Generic | **Yes** | Agent object list |
-| 1 | `POIs` | Point | **Yes** | List of POI coordinates |
-| 2 | `SF` | Number | No | POI strength coefficient $s_{interest}$ (default 1.0) |
-| 3 | `R` | Number | No | Arrival radius $r_{interest}$ [m] (default 1.0) |
-| 4 | `D` | Integer | No | Stay duration $T_{stay}$ [steps] (default 5) |
-| 5 | `LP` | Number | No | Leave probability $p_{leave}$ (default 0.05) |
-| 6 | `IO` | Boolean | No | Use index order: `false`=auto sort by distance (default), `true`=by input index order |
-| 7 | `KRO` | Boolean | No | Keep return order: `false`=reverse on return (default), `true`=same as forward; only effective when `IO = true` |
-
-**Output:** Updated Agent list (`A`)
-
-### 10.4 Obstacle — Obstacle Definition
-
-| Port | Name | Type | Required | Description |
-|------|------|------|----------|-------------|
-| 0 | `O` | Curve | **Yes** | Closed polyline (counterclockwise) |
-| 1 | `R` | Number | No | Repulsion strength $A_j$ [N] (default 500) |
-| 2 | `D` | Number | No | Effect distance $B_j$ [m] (default 0.2) |
-
-**Output:** Obstacle object (`O`)
-
-### 10.5 Simulation Settings — Simulation Configuration
-
-| Port | Name | Type | Required | Description |
-|------|------|------|----------|-------------|
-| 0 | `SPI` | Integer | No | Steps per iteration (default 5) |
-| 1 | `TPS` | Number | No | Time step $\Delta t$ [s] (default 0.1) |
-| 2 | `RS` | Integer | No | Recovery steps $N_{recover}$ (default 25) |
-| 3 | `MA` | Integer | No | Maximum agents $N_{max}$ (default 20) |
-| 4 | `MI` | Integer | No | Maximum iterations (0=unlimited, default 0) |
-| 5 | `GT` | Number | No | Guide threshold $\delta_{guide}$ [m] (default 1.0) |
-| 6 | `ID` | Integer | No | Inertia duration $T_{inertia}$ [steps] (default 15) |
-| 7 | `DC` | Number | No | Damping coefficient $\mu$ (default 0.5) |
-| 8 | `NO` | Number | No | Navigation offset $\delta_{nav}$ [m] (default 0.5) |
-| 9 | `ECR` | Number | No | Evacuation completion ratio $\eta_{evac}$ (default 0.95) |
-| 10 | `WR` | Number | No | Wander ratio $W_R$ (HybSim only, default 0.0) |
-
-### 10.6 Pedestrian Simulator (`PedSim`) — Pedestrian Simulator
-
-| Port | Name | Type | Required | Description |
-|------|------|------|----------|-------------|
-| 0 | `A` | Generic | **Yes** | Agent object list |
-| 1 | `O` | Generic | **Yes** | Obstacle object list |
-| 2 | `R` | Boolean | No | Reset simulation (default false) |
-| 3 | `SS` | Generic | No | Simulation settings object |
-| 4 | `EA` | Curve | No | Evacuation area closed curves |
-
-| Output | Name | Type | Description |
-|--------|------|------|-------------|
-| 0 | `A` | Generic | Updated Agent list |
-| 1 | `T` | Point Tree | Agent trajectory points |
-| 2 | `S` | Integer | Current simulation step |
-| 3 | `C` | Boolean | Simulation completion flag |
-| 4 | `SP` | Curve Tree | Shortest paths from spawn points to destination |
-| 5 | `TT` | Number | Total simulation time [s] |
-| 6 | `ET` | Text | Evacuation time [s] or status info |
-
-### 10.7 Explorer Simulator (`ExpSim`) — Exploration Simulator
-
-Ports and outputs same as Pedestrian Simulator, with shortest path output `SP` replaced by `TT` (total time).
-
-### 10.8 Hybrid Simulator (`HybSim`) — Hybrid Simulator
-
-Ports same as Pedestrian Simulator. Additional outputs:
-
-| Output | Name | Type | Description |
-|--------|------|------|-------------|
-| 4 | `SP` | Curve Tree | Pre-calculated static paths (path-following mode agents only) |
-
-### 10.9 Path Network (`Path`) — Standalone Path Network
-
-| Port | Name | Type | Required | Description |
-|------|------|------|----------|-------------|
-| 0 | `SP` | Point | **Yes** | Starting position |
-| 1 | `POIs` | Point | No | List of POIs (optional) |
-| 2 | `DP` | Point | **Yes** | Destination |
-| 3 | `O` | Curve | No | Obstacle curve list (optional) |
-| 4 | `NO` | Number | No | Navigation offset $\delta_{nav}$ [m] (default 0.5) |
-| 5 | `IO` | Boolean | No | Use index order: `false`=auto sort by distance (default), `true`=by input index order |
-
-| Output | Name | Type | Description |
-|--------|------|------|-------------|
-| 0 | `N` | Curve | Path network geometry (visible edges + offset boundaries) |
-| 1 | `SP` | Curve | Shortest path polyline |
-| 2 | `V` | Point | Path vertices |
-| 3 | `SL` | Number | Segment lengths [m] |
-| 4 | `TL` | Number | Total path length [m] |
-
-### 10.10 Crowd Density Visualization (`DensityViz`) — Density Visualization
-
-| Port | Name | Type | Required | Description |
-|------|------|------|----------|-------------|
-| 0 | `P` | Point | **Yes** | Agent position list |
-| 1 | `O` | Point | No | Grid origin (default Origin) |
-| 2 | `S` | Number | No | Grid cell spacing [m] (default 2.0) |
-| 3 | `X` | Integer | No | Number of cells in X (default 10) |
-| 4 | `Y` | Integer | No | Number of cells in Y (default 10) |
-
-| Output | Name | Type | Description |
-|--------|------|------|-------------|
-| 0 | `M` | Mesh | Full density mesh (Ladybug heatmap colors) |
-| 1 | `M'` | Mesh | Non-empty cell density mesh |
-| 2 | `C` | Integer | Agent count per cell |
-| 3 | `D` | Number | Density percentage per cell |
-| 4 | `Col` | Colour | Color per cell |
-
-### 10.11 Deconstruct Agent Plus (`DeconAg+`) — Enhanced Deconstruction
-
-| Output Group | Port | Name | Description |
-|--------------|------|------|-------------|
-| Geometry & Motion | 0 | `P` | Current position |
-| | 1 | `C` | Body circle (radius $r_i$) |
-| | 2 | `V` | Velocity vector |
-| | 3 | `F` | Total force vector |
-| | 4 | `Tr` | Trajectory curve |
-| | 5 | `MD` | Movement direction vector |
-| Status Info | 6 | `S` | Status text (MOVING/STAYING/LEAVING) |
-| | 7 | `D` | Destination coordinate |
-| | 8 | `I` | Current interest point |
-| | 9 | `IP` | Initial position |
-| | 10 | `Sp` | Current speed [m/s] |
-| | 11 | `SC` | Remaining stay time |
-| | 12 | `AI` | At interest point flag |
-| Physical Properties | 13 | `M` | Mass [kg] |
-| | 14 | `DS` | Desired speed [m/s] |
-| | 15 | `MS` | Maximum speed [m/s] |
-| | 16 | `R` | Body radius [m] |
-| | 17 | `RS` | Repulsion strength [N] |
-| Perception | 18 | `VA` | View angle [rad] |
-| | 19 | `VD` | View distance [m] |
-| | 20 | `VS` | View sector curve |
+| Parameter | Symbol | Unit | Default | Description |
+|:---|:---:|:---:|:---:|:---|
+| Mass | $m$ | kg | 65.0 | Pedestrian mass |
+| Desired speed | $v^{\text{des}}$ | m/s | 1.3 | Desired walking speed |
+| Maximum speed | $v^{\max}$ | m/s | 2.5 | Speed limit |
+| Body radius | $r$ | m | 0.3 | Equivalent cylinder radius |
+| Repulsion strength | $A$ | N | 3.0 | Inter-agent social repulsion magnitude |
+| Field-of-view angle | $\alpha$ | rad | $\pi$ | Total cone angle |
+| Visual distance | $D^{\text{view}}$ | m | 20.0 | Maximum visible distance |
+| Spawn interval | $\Delta t_{\text{spawn}}$ | steps | 50 | Release interval of one spawn point |
+| Relaxation time | $\tau$ | s | 0.5 | Driving-force response time constant |
+| Maximum agents | $N_{\max}$ | — | 20 | Concurrent population limit |
 
 ---
 
-## 11. Numerical Implementation Details
+## 8 Evacuation Analysis
 
-### 11.1 Time and Stepping
+When a closed evacuation-area curve is supplied, each time step counts the remaining agents inside $N_{\text{remain}}(t)$ and compares it with the initial number $N_{\text{initial}}$. Evacuation is complete when
 
-| Parameter | Symbol | Default | Range | Description |
-|-----------|--------|---------|-------|-------------|
-| Time step | $\Delta t$ | 0.1 | [0.001, 10] | Actual time represented per step [s] |
-| Steps per iteration | $N_{steps}$ | 5 | [1, 1000] | Simulation steps executed per Grasshopper solver pass |
-| Max iterations | $N_{max}$ | 0 | [0, $\infty$] | Total step limit (0 = unlimited) |
-| Inertia duration | $T_{inertia}$ | 15 | [0, 1000] | Steps to maintain inertia after reaching a waypoint |
-| Guide threshold | $\delta_{guide}$ | 1.0 | [0.001, 100] | Distance threshold for waypoint arrival [m] |
+$$N_{\text{remain}}(t) \leq N_{\text{target}} = \left\lceil N_{\text{initial}}\,(1 - \eta_{\text{evac}}) \right\rceil$$
 
-### 11.2 Coordinate System and Projection
+and the evacuation time is recorded as
 
-All computations are performed on the XY plane:
-- Agent positions, obstacles, and path points are projected to $Z=0$ before solving
-- Velocity vectors use only X and Y components
+$$t_{\text{evac}} = n_{\text{step}} \cdot \Delta t$$
 
-### 11.3 State Initialization
+where $n_{\text{step}}$ is the cumulative number of steps at that instant and $\eta_{\text{evac}}$ the completion ratio (default 0.95). Inside/outside tests use a geometric tolerance of 0.1. Evacuation time enables comparison of layouts, exit widths and obstacle arrangements.
 
-- Initial velocity: $\mathbf{v}(0) = \mathbf{0}$
-- Initial movement direction: $\mathbf{d}^{move}(0) = \mathbf{0}$
-- Spawn timer: $t_{spawn} = \mathrm{rand}(0, \Delta t_{spawn})$ (uniform random initialization)
+| Parameter | Symbol | Unit | Default | Description |
+|:---|:---:|:---:|:---:|:---|
+| Evacuation completion ratio | $\eta_{\text{evac}}$ | — | 0.95 | Fraction evacuated required for completion |
+| Evacuation time | $t_{\text{evac}}$ | s | — | Time to reach the completion ratio |
 
 ---
 
-## 12. References
+## 9 Program Implementation
 
-1. **Helbing, D. & Molnár, P.** (1995). Social force model for pedestrian dynamics. *Physical Review E*, 51(5), 4282-4286.
+### 9.1 Module Structure
 
-2. **Helbing, D., Farkas, I. & Vicsek, T.** (2000). Simulating dynamical features of escape panic. *Nature*, 407, 487-490.
+Four object categories cooperate:
 
-3. **Hart, P.E., Nilsson, N.J. & Raphael, B.** (1968). A Formal Basis for the Heuristic Determination of Minimum Cost Paths. *IEEE Transactions on Systems Science and Cybernetics*, 4(2), 100-107.
+- **Data objects**: `Agent` (individual state and behavioural parameters), `Obstacle` (curve and repulsion parameters, providing `GetForce`), and the planned path polyline;
+- **Configuration components**: agent generator, destination, interest point, obstacle, and simulation settings collect and validate parameters and encapsulate them as objects;
+- **Simulators**: path-following, exploring and hybrid simulators implement the corresponding navigation logic while sharing the same mechanical update pipeline;
+- **Post-processing**: agent deconstruction (position, velocity, trajectory, view cone, state, etc.) and crowd-density grid visualization.
 
-4. **Lozano-Pérez, T. & Wesley, M.A.** (1979). An algorithm for planning collision-free paths among polyhedral obstacles. *Communications of the ACM*, 22(10), 560-570. https://doi.org/10.1145/359156.359164
+### 9.2 Coordinate Projection and Planar Assumption
+
+All computations are performed in the XY plane: agent positions, obstacle curves, path points and interest points are projected to $Z=0$ before use, and velocity and force vectors update only the X and Y components. This simplification matches the two-dimensional character of pedestrian motion at the building-plan scale.
+
+### 9.3 Order of Operations within a Time Step
+
+1. **Spawn scheduling**: check each spawn-point timer and emit a new agent when the interval has elapsed and $N_{\max}$ is not exceeded;
+2. **Obstacle offset curves** (cached on demand): generate the offset curve of every obstacle with the navigation offset;
+3. **Per-agent state handling**: update movement direction; if dwelling at an interest point, perform the departure test and possibly skip the remaining motion; test arrival at interest points and destination;
+4. **Navigation target and desired velocity**: path-following mode takes the current waypoint (or movement direction in inertia); exploring mode searches a guide point when the path is blocked or the agent is stuck and builds the blended inertia/guide velocity;
+5. **Force computation**: driving force, obstacle repulsion, three-regime pedestrian interaction force, and damping are summed;
+6. **Integration update**: explicit velocity and position update, speed clipping, trajectory append;
+7. **Removal and cleanup**: remove agents reaching the destination and clear their path index, inertia counter and dwell counter; in path-following mode apply stuck recovery.
+
+### 9.4 State Maintenance and Numerical Robustness
+
+- Each simulator maintains per-agent inertia counters, dwell counters, path indices and guide-point state keyed by the agent's unique identifier;
+- Normalization of directions is always preceded by a length test (0.001 m or 0.001 m/s) to avoid zero-vector division;
+- Path visibility treats endpoint and internal intersections separately, and the sample-point test complements curve intersection (union of both as the rejection criterion);
+- Obstacle closest-point queries use Rhino `Curve.ClosestPoint`; on failure the repulsion defaults to zero distance (maximum force) with a zero direction vector to avoid exceptions;
+- Settings and template objects are reset on demand: triggering the reset switch clears the current agent table and all state dictionaries and re-initializes spawn timers and evacuation statistics.
+
+### 9.5 Visualization and Output
+
+The simulator outputs, per frame, the agent list, trajectory points, current step count, completion flag, total simulation time and evacuation time. Agent deconstruction can expose trajectory, force, velocity, movement direction, view cone and state text (MOVING/STAYING/LEAVING). Crowd-density visualization divides space into regular cells (default spacing 2 m), counts agents per cell and converts the count to a relative density percentage for heat-map display.
 
 ---
+
+## 10 Parameter Summary
+
+### 10.1 Simulation Settings
+
+| Parameter | Symbol | Unit | Default | Description |
+|:---|:---:|:---:|:---:|:---|
+| Steps Per Iteration | $N_{\text{step}}$ | steps | 5 | Time steps advanced per solution iteration |
+| Time Per Step | $\Delta t$ | s | 0.1 | Time step |
+| Recovery Steps | $N_{\text{recover}}$ | steps | 25 | Stuck-recovery limit in path-following mode |
+| Max Agents | $N_{\max}$ | — | 20 | Maximum concurrent agents |
+| Max Iteration Steps | — | steps | 0 (unlimited) | Total step budget |
+| Guide Threshold | $\delta_{\text{guide}}$ | m | 1.0 | Waypoint/guide-point arrival threshold |
+| Inertia Duration | $T_{\text{inertia}}$ | steps | 15 | Inertia persistence |
+| Damping Coefficient | $\mu$ | — | 0.5 | Velocity damping coefficient |
+| Navigation Offset | $\delta_{\text{nav}}$ | m | 0.5 | Obstacle navigation offset |
+| Evacuation Completion Ratio | $\eta_{\text{evac}}$ | — | 0.95 | Evacuation completion fraction |
+| Wander Ratio | $W_R$ | — | 0.0 | Exploring fraction in hybrid mode |
+
+### 10.2 Individual and Interaction Parameters
+
+| Parameter | Symbol | Unit | Default |
+|:---|:---:|:---:|:---:|
+| Mass | $m$ | kg | 65.0 |
+| Desired speed | $v^{\text{des}}$ | m/s | 1.3 |
+| Maximum speed | $v^{\max}$ | m/s | 2.5 |
+| Body radius | $r$ | m | 0.3 |
+| Repulsion strength | $A$ | N | 3.0 |
+| Field-of-view angle | $\alpha$ | rad | $\pi$ |
+| Visual distance | $D^{\text{view}}$ | m | 20.0 |
+| Spawn interval | $\Delta t_{\text{spawn}}$ | steps | 50 |
+| Relaxation time | $\tau$ | s | 0.5 |
+| Obstacle repulsion strength | $A_j$ | N | 500 |
+| Obstacle effect distance | $B_j$ | m | 0.2 |
+
+---
+
+## 11 References
+
+1. **Helbing, D., & Molnár, P.** (1995). Social force model for pedestrian dynamics. *Physical Review E*, 51(5), 4282–4286.
+2. **Helbing, D., Farkas, I., & Vicsek, T.** (2000). Simulating dynamical features of escape panic. *Nature*, 407, 487–490.
+3. **Hart, P. E., Nilsson, N. J., & Raphael, B.** (1968). A formal basis for the heuristic determination of minimum cost paths. *IEEE Transactions on Systems Science and Cybernetics*, 4(2), 100–107.
+4. **Lozano-Pérez, T., & Wesley, M. A.** (1979). An algorithm for planning collision-free paths among polyhedral obstacles. *Communications of the ACM*, 22(10), 560–570.
+5. **Moussaïd, M., Helbing, D., & Theraulaz, G.** (2011). How simple rules determine pedestrian behavior and crowd disasters. *Proceedings of the National Academy of Sciences*, 108(17), 6884–6888.
+6. **Schadschneider, A., Chowdhury, S., & Nishinari, K.** (2010). *Stochastic Transport in Complex Systems: From Molecules to Vehicles*. Elsevier.

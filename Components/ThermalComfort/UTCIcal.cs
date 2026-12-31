@@ -38,10 +38,10 @@ namespace ThermalComfort
 
         protected override void RegisterInputParams(GH_InputParamManager pManager)
         {
-            pManager.AddNumberParameter("Ta", "Ta", "Air temperature (°C)", GH_ParamAccess.item);
-            pManager.AddNumberParameter("Tmrt", "Tmrt", "Mean radiant temperature (°C)", GH_ParamAccess.item);
-            pManager.AddNumberParameter("Va", "Va", "Wind speed (m/s)", GH_ParamAccess.item);
-            pManager.AddNumberParameter("RH", "RH", "Relative humidity (%)", GH_ParamAccess.item);
+            pManager.AddNumberParameter("Ta", "Ta", "Air temperature (°C), valid range [-50, 50]", GH_ParamAccess.item);
+            pManager.AddNumberParameter("Tmrt", "Tmrt", "Mean radiant temperature (°C), valid range Ta-30 ... Ta+70", GH_ParamAccess.item);
+            pManager.AddNumberParameter("Va", "Va", "Wind speed at 10 m height (m/s), valid range [0.5, 17] (UTCI reference height)", GH_ParamAccess.item);
+            pManager.AddNumberParameter("RH", "RH", "Relative humidity (%), valid range [0, 100]", GH_ParamAccess.item);
         }
 
         protected override void RegisterOutputParams(GH_OutputParamManager pManager)
@@ -60,6 +60,21 @@ namespace ThermalComfort
             if (!DA.GetData(1, ref Tmrt)) return;
             if (!DA.GetData(2, ref va)) return;
             if (!DA.GetData(3, ref RH)) return;
+
+            // Clamp to the UTCI validity domain (Bröde et al. 2012): the regression is
+            // only defined inside these ranges and extrapolates unpredictably outside.
+            double TaIn = Ta, vaIn = va, RHIn = RH, dTmrtIn = Tmrt - Ta;
+            RH = Math.Max(0.0, Math.Min(100.0, RH));
+            va = Math.Max(0.5, Math.Min(17.0, va));
+            Ta = Math.Max(-50.0, Math.Min(50.0, Ta));
+            Tmrt = Ta + Math.Max(-30.0, Math.Min(70.0, Tmrt - Ta));
+            if (Math.Abs(TaIn - Ta) > 1e-9 || Math.Abs(vaIn - va) > 1e-9 ||
+                Math.Abs(RHIn - RH) > 1e-9 || Math.Abs(dTmrtIn - (Tmrt - Ta)) > 1e-9)
+            {
+                AddRuntimeMessage(GH_RuntimeMessageLevel.Warning,
+                    "Input outside the UTCI validity domain (Ta [-50,50] °C, Va [0.5,17] m/s at 10 m, " +
+                    "Tmrt-Ta [-30,70] K, RH [0,100] %) — values were clamped.");
+            }
 
             // Calculate actual vapor pressure (hPa)
             double ehPa = CalculateActualVaporPressure(Ta, RH);

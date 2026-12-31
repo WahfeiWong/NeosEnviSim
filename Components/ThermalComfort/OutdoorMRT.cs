@@ -148,7 +148,17 @@ namespace ThermalComfort
                 }
             }
 
-            var mrtConfig = ExtractSettings<MRTConfig>(DA, 3) ?? new MRTConfig();
+            var mrtConfig = ExtractSettings<MRTConfig>(DA, 3);
+            if (mrtConfig == null)
+            {
+                // Warn instead of silently falling back to defaults when a wrong type is wired
+                GH_ObjectWrapper mrtWrapper = null;
+                if (DA.GetData(3, ref mrtWrapper) && mrtWrapper?.Value != null)
+                    AddRuntimeMessage(GH_RuntimeMessageLevel.Warning,
+                        $"MRT settings input rejected: expected MRTConfig but received " +
+                        $"{mrtWrapper.Value.GetType().Name}. Using default settings.");
+                mrtConfig = new MRTConfig();
+            }
 
             // NEW (index 4): TimeSet directly on MRT component
             SimulationTimeConfig timeConfig = null;
@@ -156,6 +166,10 @@ namespace ThermalComfort
             if (DA.GetData(4, ref timeWrapper))
             {
                 if (timeWrapper?.Value is SimulationTimeConfig tc) timeConfig = tc;
+                else if (timeWrapper?.Value != null)
+                    AddRuntimeMessage(GH_RuntimeMessageLevel.Warning,
+                        $"TimeSet input rejected: expected SimulationTimeConfig but received " +
+                        $"{timeWrapper.Value.GetType().Name}. Using full-year period.");
             }
 
             GH_Structure<GH_Number> airTempTree = new GH_Structure<GH_Number>();
@@ -231,10 +245,10 @@ namespace ThermalComfort
             int endHoy = epwData.HourCount - 1;
             if (timeConfig != null)
             {
-                timeConfig.GetHourRange(out startHoy, out endHoy, epwData.HourCount - 1);
+                // allowWrap: a period crossing the year end is enumerated with wrap-around
+                timeConfig.GetHourRange(out startHoy, out endHoy, epwData.HourCount - 1, true);
                 startHoy = Math.Max(0, Math.Min(epwData.HourCount - 1, startHoy));
                 endHoy = Math.Max(0, Math.Min(epwData.HourCount - 1, endHoy));
-                if (endHoy < startHoy) endHoy = startHoy;
                 AddRuntimeMessage(GH_RuntimeMessageLevel.Remark,
                     $"Time range: HOY {startHoy} to {endHoy} (from TimeSet input).");
             }
@@ -243,7 +257,7 @@ namespace ThermalComfort
                 AddRuntimeMessage(GH_RuntimeMessageLevel.Remark,
                     "No TimeSet provided — calculating full year (8760h) by default.");
             }
-            int numHours = endHoy - startHoy + 1;
+            int numHours = SimulationTimeConfig.GetHourCount(startHoy, endHoy, epwData.HourCount);
             int nPoints = analysisPoints.Count;
             int epwHours = epwData.HourCount;
 
@@ -481,15 +495,22 @@ namespace ThermalComfort
                 $"{mrtConfig.ExposureSamplePoints} exposure samples, " +
                 $"{mrtConfig.SVFSampleCount} sphere samples (4π)...");
 
-            for (int hoy = startHoy; hoy <= endHoy; hoy++)
+            for (int k = 0; k < numHours; k++)
             {
+                int hoy = (startHoy + k) % epwData.HourCount;
                 var record = epwData.GetHour(hoy);
                 double hourAvgMRT = 0;
 
+                // EPW radiation/weather values refer to the preceding hour interval.
+                // Use its midpoint consistently with PV and spatial soil simulations.
+                DateTime solarTime = new DateTime(record.Year, record.Month, record.Day)
+                    .AddHours(record.Hour - 1)
+                    .AddMinutes(30);
+
                 var spaData = new SPACalculator.SPAData
                 {
-                    Year = record.Year, Month = record.Month, Day = record.Day,
-                    Hour = record.Hour - 1, Minute = record.Minute, Second = 0,
+                    Year = solarTime.Year, Month = solarTime.Month, Day = solarTime.Day,
+                    Hour = solarTime.Hour, Minute = solarTime.Minute, Second = solarTime.Second,
                     Timezone = epwData.TimeZone,
                     Longitude = epwData.Longitude, Latitude = epwData.Latitude,
                     Elevation = epwData.Elevation,
@@ -501,6 +522,7 @@ namespace ThermalComfort
                 int spaResult = SPACalculator.Calculate(ref spaData);
                 if (spaResult != 0)
                 {
+                    double fallbackSum = 0.0;
                     for (int p = 0; p < nPoints; p++)
                     {
                         // SPA failure fallback: compute point-specific air temp if available
@@ -515,6 +537,7 @@ namespace ThermalComfort
                             fallbackAirTemp = fixedAirTemp.Value;
 
                         mrtTree.Append(new GH_Number(fallbackAirTemp), new GH_Path(p));
+                        fallbackSum += fallbackAirTemp;
                         exposureTree.Append(new GH_Number(1.0), new GH_Path(p));
                         dniExposureTree.Append(new GH_Number(1.0), new GH_Path(p));
                         dTSwTree.Append(new GH_Number(0.0), new GH_Path(p));
@@ -528,7 +551,8 @@ namespace ThermalComfort
                         dTLwTreeTree.Append(new GH_Number(0.0), new GH_Path(p));
                         dTLwTranslucentTree.Append(new GH_Number(0.0), new GH_Path(p));
                     }
-                    hourlyAvgMRT.Add(record.DryBulbTemperature);
+                    // Consistent with the per-point fallback values written to the tree
+                    hourlyAvgMRT.Add(nPoints > 0 ? fallbackSum / nPoints : record.DryBulbTemperature);
                     sunVectors.Add(Vector3d.Unset);
                     continue;
                 }
@@ -581,25 +605,6 @@ namespace ThermalComfort
                     }
                 }
 
-                // Sky emissivity
-                double effectiveSkyEps = mrtConfig.SkyEmissivity;
-                if (effectiveSkyEps < 0)
-                {
-                    double dewPoint = record.DewPointTemperature;
-                    double cloudCover = record.TotalSkyCover;
-                    if (!double.IsNaN(dewPoint))
-                    {
-                        double td = dewPoint / 100.0;
-                        effectiveSkyEps = 0.711 + 0.56 * td + 0.73 * td * td;
-                        effectiveSkyEps = Math.Max(0.5, Math.Min(1.0, effectiveSkyEps));
-                    }
-                    else if (!double.IsNaN(cloudCover))
-                    {
-                        effectiveSkyEps = 0.75 + 0.02 * cloudCover;
-                        effectiveSkyEps = Math.Max(0.5, Math.Min(1.0, effectiveSkyEps));
-                    }
-                    else effectiveSkyEps = 1.0;
-                }
 
                 int globalHoy = hoy;
 
@@ -658,7 +663,6 @@ namespace ThermalComfort
                         MaxRayDistance = mrtConfig.MaxRayDistance,
                         IncludeShortwave = mrtConfig.IncludeShortwave,
                         IncludeLongwave = mrtConfig.IncludeLongwave,
-                        SkyEmissivity = effectiveSkyEps,
                         LongwaveLinearCoeff = mrtConfig.LongwaveLinearCoeff,
                         GroundTemperature = pointGroundTemp,        // from Tg input
                         // REMOVED: SurroundingSurfaceTemperature moved to ObstacleSet
@@ -671,7 +675,7 @@ namespace ThermalComfort
                     // and translucent materials (Beer-Lambert law + multi-obstacle product).
                     // ENHANCED (2026-06-16): Pass decomposed view factors (TVF, TRVF) for precise
                     // diffuse radiation calculation in MRT model.
-                    double mrt = MRTModel.CalculateMRT(
+                    MRTCalculationResult mrtResult = MRTModel.CalculateMRTDetailed(
                         pointAirTemp,
                         record.DirectNormalRadiation,
                         record.DiffuseHorizontalRadiation,
@@ -684,28 +688,14 @@ namespace ThermalComfort
                         pointObstacleTemp, pointTreeCanopyTemp, pointTranslucentTemp,
                         cachedCanopyThickness);
 
-                    // FIVE-COMPONENT longwave decomposition (opaque + tree + translucent)
-                    double surfaceTemp = pointAirTemp;
-                    double refTemp = surfaceTemp;
-                    double deltaT_lw_total = 0, deltaT_lw_sky = 0, deltaT_lw_ground = 0;
-                    double deltaT_lw_obstacle = 0, deltaT_lw_tree = 0, deltaT_lw_translucent = 0;
-
-                    if (hourConfig.IncludeLongwave)
-                    {
-                        double skyTemp = MRTModel.CalculateSkyTemperature(record.HorizontalInfraredRadiation, effectiveSkyEps);
-                        double lwCoeff = hourConfig.LongwaveLinearCoeff > 0 ? hourConfig.LongwaveLinearCoeff : 1.0;
-                        double groundTemp = pointGroundTemp ?? surfaceTemp;
-
-                        deltaT_lw_sky = lwCoeff * skyViewFactors[p] * (skyTemp - refTemp);
-                        deltaT_lw_ground = lwCoeff * groundViewFactors[p] * (groundTemp - refTemp);
-                        deltaT_lw_obstacle = lwCoeff * obstacleViewFactors[p] * (pointObstacleTemp - refTemp);
-                        deltaT_lw_tree = lwCoeff * treeViewFactors[p] * (pointTreeCanopyTemp - refTemp);
-                        deltaT_lw_translucent = lwCoeff * translucentViewFactors[p] * (pointTranslucentTemp - refTemp);
-                        deltaT_lw_total = deltaT_lw_sky + deltaT_lw_ground + deltaT_lw_obstacle
-                                        + deltaT_lw_tree + deltaT_lw_translucent;
-                    }
-
-                    double deltaT_sw = mrt - surfaceTemp - deltaT_lw_total;
+                    double mrt = mrtResult.MRT;
+                    double deltaT_sw = mrtResult.DeltaTShortwave;
+                    double deltaT_lw_total = mrtResult.DeltaTLongwave;
+                    double deltaT_lw_sky = mrtResult.DeltaTLongwaveSky;
+                    double deltaT_lw_ground = mrtResult.DeltaTLongwaveGround;
+                    double deltaT_lw_obstacle = mrtResult.DeltaTLongwaveObstacle;
+                    double deltaT_lw_tree = mrtResult.DeltaTLongwaveTree;
+                    double deltaT_lw_translucent = mrtResult.DeltaTLongwaveTranslucent;
 
                     mrtTree.Append(new GH_Number(mrt), new GH_Path(p));
                     exposureTree.Append(new GH_Number(exposureFactors[p]), new GH_Path(p));

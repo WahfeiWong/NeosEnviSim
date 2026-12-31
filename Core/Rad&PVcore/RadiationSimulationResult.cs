@@ -55,13 +55,25 @@ namespace SolarPV.Core
             if (!Directory.Exists(folderPath))
                 Directory.CreateDirectory(folderPath);
 
-            SaveGeometryResult(Path.Combine(folderPath, "GeometryResult.txt"));
-            SaveViewResult(Path.Combine(folderPath, "ViewResult.txt"));
-            SaveSunRadiationResult(Path.Combine(folderPath, "SunRadiationResult.txt"));
-            SavePVInfoResult(Path.Combine(folderPath, "PVInfoResult.txt"));
-            SaveDCResult(Path.Combine(folderPath, "DCResult.txt"));
-            SaveACResult(Path.Combine(folderPath, "ACResult.txt"));
-            SaveMetadata(Path.Combine(folderPath, "SimulationMetadata.txt"));
+            // All result files use ',' as separator and '.' as decimal point, and are
+            // parsed back with InvariantCulture. Write them under the invariant culture
+            // so that e.g. a German/Chinese locale cannot corrupt the files.
+            var prevCulture = System.Threading.Thread.CurrentThread.CurrentCulture;
+            System.Threading.Thread.CurrentThread.CurrentCulture = System.Globalization.CultureInfo.InvariantCulture;
+            try
+            {
+                SaveGeometryResult(Path.Combine(folderPath, "GeometryResult.txt"));
+                SaveViewResult(Path.Combine(folderPath, "ViewResult.txt"));
+                SaveSunRadiationResult(Path.Combine(folderPath, "SunRadiationResult.txt"));
+                SavePVInfoResult(Path.Combine(folderPath, "PVInfoResult.txt"));
+                SaveDCResult(Path.Combine(folderPath, "DCResult.txt"));
+                SaveACResult(Path.Combine(folderPath, "ACResult.txt"));
+                SaveMetadata(Path.Combine(folderPath, "SimulationMetadata.txt"));
+            }
+            finally
+            {
+                System.Threading.Thread.CurrentThread.CurrentCulture = prevCulture;
+            }
         }
 
         private void SaveMetadata(string path)

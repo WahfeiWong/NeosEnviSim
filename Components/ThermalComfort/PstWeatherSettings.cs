@@ -137,15 +137,20 @@ namespace ThermalComfort
             double tg = 0.0;
             DA.GetData(9, ref tg);
 
+            // RH is used by the simulator for the mean radiant temperature /
+            // surface temperature terms even when a direct vapour pressure is given,
+            // so it must always be validated.
+            if (rh < 0 || rh > 100)
+            {
+                AddRuntimeMessage(GH_RuntimeMessageLevel.Error,
+                    "Relative humidity (RH) must be between 0 and 100%.");
+                return;
+            }
+            if (windSpeed < 0) windSpeed = 0;
+
             double e;
             if (autoVp)
             {
-                if (rh < 0 || rh > 100)
-                {
-                    AddRuntimeMessage(GH_RuntimeMessageLevel.Error,
-                        "Relative humidity (RH) must be between 0 and 100%.");
-                    return;
-                }
                 e = CalcVapourPressureFromRH(airTemp, rh);
             }
             else
@@ -158,6 +163,11 @@ namespace ThermalComfort
                     return;
                 }
                 e = vapPres;
+                // Keep the two humidity channels consistent: derive RH from the
+                // supplied vapour pressure so RH and VapPres cannot contradict.
+                double es = CalcVapourPressureFromRH(airTemp, 100.0);
+                if (es > 1e-6)
+                    rh = Math.Max(0.0, Math.Min(100.0, 100.0 * e / es));
             }
 
             if (e <= 0)

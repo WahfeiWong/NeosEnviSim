@@ -84,24 +84,19 @@ namespace SolarPV.Core
             }
             meanNormal.Unitize();
 
-            // 2. Compute "row normal" = horizontal direction perpendicular to mean normal
-            // For a typical south-facing tilted array:
-            //   meanNormal has a southward horizontal component
-            //   rowNormal points east-west (perpendicular to row direction)
-            // Panel rows run PARALLEL to the mean normal's horizontal projection,
-            // so row-to-row spacing is measured PERPENDICULAR to it.
-            Vector3d meanNormalXY = new Vector3d(meanNormal.X, meanNormal.Y, 0);
-            if (meanNormalXY.Length < 0.001)
+            // 2. Row-separation direction = horizontal projection of the mean normal.
+            // For a typical south-facing tilted array the panels face along the
+            // normal's horizontal projection, and consecutive rows are stacked in
+            // that same direction (rows themselves run perpendicular to it, i.e.
+            // east-west). Measuring the gaps along the perpendicular direction would
+            // only return the module-to-module pitch within a single row.
+            Vector3d rowNormal = new Vector3d(meanNormal.X, meanNormal.Y, 0);
+            if (rowNormal.Length < 0.001)
             {
                 // Panels are nearly horizontal; row direction is arbitrary
                 // Use X-axis as default row direction
-                meanNormalXY = new Vector3d(1, 0, 0);
+                rowNormal = new Vector3d(1, 0, 0);
             }
-            meanNormalXY.Unitize();
-
-            // Row normal is perpendicular to the row direction in the XY plane
-            // If row direction is (dx, dy), row normal is (-dy, dx) or (dy, -dx)
-            Vector3d rowNormal = new Vector3d(-meanNormalXY.Y, meanNormalXY.X, 0);
             rowNormal.Unitize();
 
             // 3. Project all face centers onto the row normal axis

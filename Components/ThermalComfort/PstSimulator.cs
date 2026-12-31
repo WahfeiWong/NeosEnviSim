@@ -284,16 +284,22 @@ namespace ThermalComfort
                 PhS_ratio = C / E;
 
             // === Calculate HL (Heat Load in man) from Step 1 ===
+            // MENEX's (1+R) exponent term assumes non-negative absorbed solar radiation.
+            // Here R is a signed radiative-balance term and may be negative at night.
+            // Keep signed R in the energy balance above, but clamp only the HL exponent input.
+            double rForHL = Math.Max(0.0, R);
             double HL;
-            double baseHL = (S + 1000.0) / 1000.0;
+            // Clamp at zero: a negative base raised to the fractional exponent
+            // 5/(1+R) or 2-1/(1+R) would return NaN for |S| > 1000 W/m2.
+            double baseHL = Math.Max(0.0, (S + 1000.0) / 1000.0);
             if (S < 0.0 && E >= -50.0)
-                HL = Math.Pow(baseHL, 5.0 / (1.0 + R));
+                HL = Math.Pow(baseHL, 5.0 / (1.0 + rForHL));
             else if (S >= 0.0 && E >= -50.0)
-                HL = Math.Pow(baseHL, 2.0 - 1.0 / (1.0 + R));
+                HL = Math.Pow(baseHL, 2.0 - 1.0 / (1.0 + rForHL));
             else if (S < 0.0 && E < -50.0)
-                HL = (E / -50.0) * Math.Pow(baseHL, 5.0 / (1.0 + R));
+                HL = (E / -50.0) * Math.Pow(baseHL, 5.0 / (1.0 + rForHL));
             else
-                HL = (E / -50.0) * Math.Pow(baseHL, 2.0 - 1.0 / (1.0 + R));
+                HL = (E / -50.0) * Math.Pow(baseHL, 2.0 - 1.0 / (1.0 + rForHL));
 
             // === STEP 2: ADAPTIVE STEADY STATE (SINGLE-PASS) ===
 

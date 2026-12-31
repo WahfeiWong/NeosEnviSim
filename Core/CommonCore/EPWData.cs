@@ -238,7 +238,7 @@
 //            if (rawRecords.Count != expectedHours && rawRecords.Count != 8784)
 //            {
 //                throw new InvalidDataException(
-//                    $"EPW file has {rawRecords.Count} hourly records. Expected {expectedHours} or 8784 (leap year).");
+//                    $"Invalid hourly EPW record count: {rawRecords.Count}. Expected 8760 or 8784 records (leap year).");
 //            }
 
 //            // Phase 2: Apply hour reordering for point-in-time fields (ladybug-compatible)
@@ -535,10 +535,9 @@ namespace Common.Core
         public int RecordsPerHour { get; private set; } = 1;
 
         /// <summary>
-        /// Time step duration in hours. 1.0 for standard hourly EPW,
-        /// 0.5 for 30-minute data, 0.25 for 15-minute data, etc.
+        /// EPW timestep duration in hours. This plugin supports hourly EPW only.
         /// </summary>
-        public double TimeStepHours => RecordsPerHour >= 1 ? 1.0 / RecordsPerHour : 1.0;
+        public double TimeStepHours => 1.0;
 
         public List<HourlyRecord> HourlyRecords { get; private set; } = new List<HourlyRecord>();
 
@@ -546,7 +545,7 @@ namespace Common.Core
         public List<string> MissingDataWarnings { get; private set; } = new List<string>();
 
         /// <summary>
-        /// Is this a leap year file (8784 hours)?
+        /// Is this a leap-year hourly EPW file (8784 records)?
         /// </summary>
         public bool IsLeapYear => HourlyRecords.Count == 8784;
 
@@ -572,6 +571,14 @@ namespace Common.Core
             if (dataPeriodsLineIndex >= 0)
             {
                 ParseDataPeriodsLine(lines[dataPeriodsLineIndex]);
+            }
+
+            // This plugin intentionally supports hourly EPW files only.
+            if (RecordsPerHour != 1)
+            {
+                throw new NotSupportedException(
+                    $"Only hourly EPW files are supported (Records per hour = 1). " +
+                    $"This file declares {RecordsPerHour} records per hour.");
             }
 
             // Hourly data starts after DATA PERIODS line
@@ -724,7 +731,7 @@ namespace Common.Core
             if (rawRecords.Count != expectedHours && rawRecords.Count != 8784)
             {
                 throw new InvalidDataException(
-                    $"EPW file has {rawRecords.Count} hourly records. Expected {expectedHours} or 8784 (leap year).");
+                    $"Invalid hourly EPW record count: {rawRecords.Count}. Expected 8760 or 8784 records (leap year).");
             }
 
             // Phase 2: All fields aligned to the same hour index (strict time alignment)

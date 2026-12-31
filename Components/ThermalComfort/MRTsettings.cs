@@ -50,9 +50,6 @@ namespace ThermalComfort
             pManager.AddNumberParameter("Body Height", "HBod",
                 "Total body height [m], default 1.7", GH_ParamAccess.item, 1.7);
 
-            pManager.AddNumberParameter("Sky Emissivity", "SkyEps",
-                "Sky emissivity for longwave. -1 = auto from dew point (default -1)", GH_ParamAccess.item, -1.0);
-
             pManager.AddIntegerParameter("SVF Sample Count", "SVF_N",
                 "Full sphere sample count for view factors (default 1000)", GH_ParamAccess.item, 1000);
 
@@ -86,7 +83,7 @@ namespace ThermalComfort
             int posture = 0;
             double absorptivity = 0.7, emissivity = 0.95, htc = 6.012, floorReflectance = 0.25;
             int exposureSamples = 3;
-            double analysisHeight = 1.5, bodyHeight = 1.7, skyEmissivity = -1.0;
+            double analysisHeight = 1.5, bodyHeight = 1.7;
             int svfSampleCount = 1000;
             double longwaveCoeff = 1.0;
             double groundEmissivity = 0.95, obstacleEmissivity = 0.95;
@@ -100,11 +97,10 @@ namespace ThermalComfort
             DA.GetData(6, ref exposureSamples);
             DA.GetData(7, ref analysisHeight);
             DA.GetData(8, ref bodyHeight);
-            DA.GetData(9, ref skyEmissivity);
-            DA.GetData(10, ref svfSampleCount);
-            DA.GetData(11, ref longwaveCoeff);
-            DA.GetData(12, ref groundEmissivity);
-            DA.GetData(13, ref obstacleEmissivity);
+            DA.GetData(9, ref svfSampleCount);
+            DA.GetData(10, ref longwaveCoeff);
+            DA.GetData(11, ref groundEmissivity);
+            DA.GetData(12, ref obstacleEmissivity);
 
             // Clamp values
             posture = Math.Max(0, Math.Min(1, posture));
@@ -135,7 +131,6 @@ namespace ThermalComfort
                 BodyHeight = bodyHeight,
                 IncludeShortwave = true,
                 IncludeLongwave = true,
-                SkyEmissivity = skyEmissivity,
                 SVFSampleCount = svfSampleCount,
                 LongwaveLinearCoeff = longwaveCoeff,
                 GroundEmissivity = groundEmissivity,

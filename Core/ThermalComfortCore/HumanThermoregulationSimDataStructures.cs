@@ -6,8 +6,8 @@ using Grasshopper.Kernel.Types;
 namespace ThermalComfort.Core
 {
     // ========================================================================
-    // UTCI Data Structures
-    // Reference: Fiala, D. (1998). Dynamic Simulation of Human Heat Transfer 
+    // UTCI-like / Custom Fiala Multi-Node Data Structures
+    // Reference: Fiala, D. (1998). Dynamic Simulation of Human Heat Transfer
     //   and Thermal Comfort. PhD Thesis, De Montfort University.
     //   + Fiala et al. (2012), Int J Biometeorol 56:419-431
     // ========================================================================
@@ -136,10 +136,9 @@ namespace ThermalComfort.Core
     // ========================================================================
     // UTCI Structured Data Containers (for Grasshopper wire connections)
     // ========================================================================
-    // NOTE: Active system control equations are implemented directly in
-    // UtciSimulator.cs CoreSolve() using Fiala (2001) non-linear tanh forms.
-    // The obsolete linear ActiveSystem class has been removed to prevent
-    // maintenance conflicts. See CoreSolve() for the authoritative implementation.
+    // NOTE: The thermoregulation model is implemented in FialaModel.cs
+    // (passive/active systems per Fiala 1999/2001/2012) and the equivalent
+    // temperature procedure in FialaEqT.cs (Bröde et al. 2012).
 
     /// <summary>
     /// Structured weather/environmental data for UTCI simulation.
@@ -156,30 +155,27 @@ namespace ThermalComfort.Core
     }
 
     /// <summary>
-    /// Simulation base settings - exposes internal parameters for advanced control.
-    /// Reference environment, EqT search, physiology coefficients, and transient control.
-    /// All parameters have sensible defaults; override only when needed.
+    /// Simulation base settings for the UTCI-Fiala multi-node thermoregulation
+    /// simulator. Reference environment (EqT baseline per Bröde et al. 2012),
+    /// physiology coefficients, and transient control. Defaults use the UTCI
+    /// reference parameters (M=135 W/m2, v=0.5 m/s at 10 m, RH=50% capped at
+    /// 20 hPa, exposure duration 120 min, BlpRelax=0.85).
     /// </summary>
     public class SimulationSettings
     {
-        // --- Reference environment (defines EqT baseline) ---
-        public double RefMetRate { get; set; }     // M_ref [W/m2]  PET:80, UTCI:80, PMV:70
-        public double RefWindSpeed { get; set; }   // v_ref [m/s]   PET:0.1, UTCI:0.5, PMV:0.1
-        public double RefRH { get; set; }          // RH_ref [%]    All standards: 50
-        public double RefIcl { get; set; }         // Icl_ref [clo] PET:0.5, UTCI:adaptive, PMV:user
-
-        // --- EqT search ---
-        public int EqTSearchIter { get; set; }     // Binary search iterations for EqT
+        // --- Reference environment (defines the EqT baseline, Bröde et al. 2012) ---
+        public double RefMetRate { get; set; }     // M_ref [W/m2]  UTCI-like default: 135
+        public double RefWindSpeed { get; set; }   // v_ref [m/s]   UTCI-like default: 0.5
+        public double RefRH { get; set; }          // RH_ref [%]    Default: 50
 
         // --- Physiology coefficients ---
-        public double InsensibleDiff { get; set; } // Baseline skin wetness [-] (Gagge:0.06)
         public double AgeAttenuation { get; set; } // >65 response attenuation factor
         public double SexMetFactor { get; set; }   // Female basal M relative to male (ISO:0.90)
 
         // --- Transient control ---
-        public double TransientDurationMinutes { get; set; } // Duration of transient simulation [min] (default: 30)
+        public double TransientDurationMinutes { get; set; } // Exposure duration [min] (default: 120, UTCI)
         public double TransientTimeStep { get; set; }        // Time step for transient simulation [s] (default: 60)
-        public double BlpRelax { get; set; }       // Blood pool relaxation factor for transient solver (default: 0.85)
+        public double BlpRelax { get; set; }       // Blood pool relaxation factor [0.1..1.0] for transient solver (default: 0.85)
     }
 
     /// <summary>
@@ -200,12 +196,12 @@ namespace ThermalComfort.Core
     }
 
     /// <summary>
-    /// Complete simulation results from UTCI multi-node model.
+    /// Complete simulation results from the custom Fiala multi-node EqT (UTCI-like) model.
     /// </summary>
     public class UtciResultSet
     {
         // --- Primary outputs ---
-        public double EquivalentTemperature { get; set; }  // Physiological equivalent temperature [degC] (Fiala model)
+        public double EquivalentTemperature { get; set; }  // Custom Fiala multi-node EqT (UTCI-like) [degC]
         public double DTS { get; set; }            // Dynamic Thermal Sensation [-3 to +3] (Fiala model)
 
         // --- Body temperatures ---
@@ -213,6 +209,10 @@ namespace ThermalComfort.Core
         public double CoreTemp { get; set; }       // Brain/hypothalamus [degC]
         public double OralTemp { get; set; }       // Simulated oral [degC]
         public double RectalTemp { get; set; }     // Simulated rectal [degC]
+
+        // --- Transient dynamic states for DTS ---
+        public double LastDTskDt { get; set; }     // dTsk/dt at end of transient run [K/s]
+        public double TauPosMemory { get; set; }   // Decayed positive dTsk/dt memory [K/s]
 
         // --- Regulatory responses ---
         public double SweatRate { get; set; }      // Total [g/min]
@@ -321,6 +321,7 @@ namespace ThermalComfort.Core
                 EquivalentTemperature = Value.EquivalentTemperature, DTS = Value.DTS,
                 MeanSkinTemp = Value.MeanSkinTemp, CoreTemp = Value.CoreTemp,
                 OralTemp = Value.OralTemp, RectalTemp = Value.RectalTemp,
+                LastDTskDt = Value.LastDTskDt, TauPosMemory = Value.TauPosMemory,
                 SweatRate = Value.SweatRate, Shivering = Value.Shivering,
                 SkinBloodFlow = Value.SkinBloodFlow, SkinWettedness = Value.SkinWettedness,
                 Q_convection = Value.Q_convection, Q_radiation = Value.Q_radiation,
@@ -353,9 +354,8 @@ namespace ThermalComfort.Core
             return new GH_SimulationSettings(new SimulationSettings
             {
                 RefMetRate = Value.RefMetRate, RefWindSpeed = Value.RefWindSpeed,
-                RefRH = Value.RefRH, RefIcl = Value.RefIcl,
-                EqTSearchIter = Value.EqTSearchIter,
-                InsensibleDiff = Value.InsensibleDiff, AgeAttenuation = Value.AgeAttenuation,
+                RefRH = Value.RefRH,
+                AgeAttenuation = Value.AgeAttenuation,
                 SexMetFactor = Value.SexMetFactor,
                 TransientDurationMinutes = Value.TransientDurationMinutes,
                 TransientTimeStep = Value.TransientTimeStep,
@@ -367,7 +367,7 @@ namespace ThermalComfort.Core
         {
             if (Value == null) return "Null Simulation Settings";
             return $"SimSettings [Ref: M={Value.RefMetRate:F0}W/m2 v={Value.RefWindSpeed:F1}m/s " +
-                   $"RH={Value.RefRH:F0}% Icl={Value.RefIcl:F1}clo, " +
+                   $"RH={Value.RefRH:F0}%, " +
                    $"Transient: {Value.TransientDurationMinutes:F0}min dt={Value.TransientTimeStep:F0}s " +
                    $"relax={Value.BlpRelax:F1}]";
         }

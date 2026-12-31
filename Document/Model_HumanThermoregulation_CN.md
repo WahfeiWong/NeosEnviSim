@@ -1,444 +1,191 @@
-# 人体热调节模型（Human Thermoregulation）模块
+# 人体热调节与等效温度（UTCI-Fiala 多节点模型）
 
-本模块基于 Fiala 多节段生理模型（Fiala 1998/2001/2012）采用瞬态逼近法求解等效温度，输出**生理等效温度（EqT）**与**动态热感觉（DTS）**。模型将人体离散为 12 个节段、每节段 5 层组织，迭代求解生物热方程（Bioheat Equation），并耦合颤抖、皮肤血流、出汗等主动体温调节机制。瞬态逼近法在中性初始条件下运行可配置时长的瞬态模拟，通过隐式欧拉法推进生物热方程，避免稳态解在极端条件下可能不存在的问题。等效温度通过在当前活动水平与参考环境之间匹配生理应变指标 S = (Tsk - 34.4) + 3.0×(Tcore - 37.0) 的二分搜索获得，使结果可跨不同代谢率进行比较。
-
-**当前版本要点：**
-1. **Fiala 12 节段 × 5 层生理模型**：头部、颈部、肩部、手臂、手、胸腔、腹部、腿部、足、面部、前额、骨盆，每层包含脑/肺、骨、肌肉、内脏、脂肪、内皮肤、外皮肤等组织属性。
-2. **主动体温调节系统**：非线性 tanh 控制方程描述颤抖产热、血管收缩、血管舒张与出汗散热，并支持年龄衰减与性别基础代谢修正。
-3. **等效温度 EqT 计算**：基于 PET/UTCI 参考环境，采用瞬态逼近法，在中性条件下运行可配置时长的瞬态模拟，通过隐式欧拉法求解生物热方程，匹配 Tsk + 3×Tcore 生理应变指标，将任意活动水平统一换算到标准参考人体的活动状态。
-4. **服装模型可选**：支持 UTCI 自适应服装模型（Havenith 2012）或用户手动指定服装热阻。
-5. **并行批量求解**：支持对多个气象/人体状态组合进行并行计算。
+> NeosEnviSim v1.9.7.7 · 模型文档 · 本文以当前版本代码为唯一基准
+> 核心实现：`Core/ThermalComfortCore/FialaModel.cs`、`Core/ThermalComfortCore/FialaEqT.cs`、`Components/ThermalComfort/HumanThermoregulationSimulator.cs`
 
 ---
 
-## 1. 核心物理模型（HumanThermoregulationSimulator.cs）
+## 1. 概述与设计目标
 
-### 1.1 人体几何与节段划分
+本模块实现 **UTCI-Fiala 多节点人体热调节模型**（Fiala et al. 1999; 2001; 2012），并在此基础上计算一种**模拟式等效温度**（EqT, UTCI-like）。与标准 UTCI 的六阶多项式不同，EqT 直接由完整动态 Fiala 模型逐工况模拟求得，因此能够反映：
 
-模型将人体划分为 12 个节段，每个节段简化为球体（头部、面部、前额）或圆柱体（其余节段）。各节段由核心半径 $R_c$ 到外表面半径 $R$ 的 5 层节点构成，每层厚度按 `Frac` 数组分配。节段表面积 $A$、体积 $V$ 与对流系数（自然对流 $A_{\text{nat}}$、强制对流 $A_{\text{frc}}$、混合对流 $A_{\text{mix}}$）均来自 Fiala（1998）附录表 A.1。
+- **暴露时长**：结果随暴露时间 $D$ 变化（默认 120 min，对应 UTCI 标准的 30/120 min 双时刻采样）；
+- **人体状态**：代谢率、步行速度、服装热阻、姿势、年龄、性别等个体输入完整参与动态模拟。
 
-12 个节段及其几何特征：
+EqT 遵循 Bröde et al. (2012) 的等效温度定义：**使参考环境与实际环境产生相同生理响应指数的参考空气温度**。参考环境为：$T_{\mathrm{mrt}} = T_a$、10 m 高风速 $v = 0.5$ m/s、相对湿度 50%（$T_a > 29$ °C 时水汽压封顶 20 hPa）、参考人以 1.1 m/s 步行、代谢 $M = 2.3$ met（135 W/m²）、穿着自适应服装（Havenith et al. 2012）。
 
-| 节段 | 类型 | 外半径 R [m] | 核心半径 Rc [m] | 表面积 A [m²] | 视角因子 Vf |
-|:---:|:---:|:---:|:---:|:---:|:---:|
-| Head | 球体 | 0.086 | 0.040 | 0.092 | 0.95 |
-| Neck | 圆柱 | 0.062 | 0.035 | 0.070 | 0.90 |
-| Shoulders | 圆柱 | 0.075 | 0.045 | 0.100 | 0.75 |
-| Arms | 圆柱 | 0.044 | 0.022 | 0.280 | 0.85 |
-| Hands | 圆柱 | 0.025 | 0.012 | 0.078 | 0.88 |
-| Thorax | 圆柱 | 0.135 | 0.085 | 0.240 | 0.82 |
-| Abdomen | 圆柱 | 0.130 | 0.080 | 0.210 | 0.80 |
-| Legs | 圆柱 | 0.072 | 0.038 | 0.580 | 0.78 |
-| Feet | 圆柱 | 0.032 | 0.016 | 0.110 | 0.70 |
-| Face | 球体 | 0.045 | 0.025 | 0.025 | 0.95 |
-| Forehead | 球体 | 0.042 | 0.022 | 0.016 | 0.95 |
-| Pelvis | 圆柱 | 0.120 | 0.070 | 0.150 | 0.75 |
+模型同时输出动态热感觉 **DTS**（Fiala et al. 2012）。
 
-5 层组织依次为：
+## 2. 人体构造（被动系统）
 
-| 层索引 | 组织层 | 说明 |
-|:---:|:---:|:---|
-| 0 | 核心层 | 脑/肺组织（头部/面部/前额）或等效核心组织 |
-| 1 | 肌肉层 | 主要产热与颤抖源 |
-| 2 | 骨层 | 低代谢支撑组织 |
-| 3 | 内皮肤层 | 受血管舒张/收缩调控的皮肤血流层 |
-| 4 | 外皮肤层 | 与环境进行对流、辐射、蒸发的界面 |
+### 2.1 体段与组织层
 
-### 1.2 瞬态生物热方程（隐式欧拉法）
+人体由 10 个球体或圆柱体段组成（左右肢体合并为单一圆柱，与 Fiala 1999 Table 2 一致）：头（半球）、面（210° 扇区圆柱）、颈、肩（130° 扇区）、胸、腹、双臂、双手、双腿、双足。每个体段由同心环状组织层构成，采用七种组织材料：脑、肺、骨、肌肉、内脏、脂肪、皮肤。皮肤按 Weinbaum et al. (1984) 分为**内层皮肤**（约 1 mm，含血液灌注与代谢产热，模拟皮肤丛）与**外层皮肤**（无灌注、无代谢，含汗腺并作为水分扩散的蒸汽屏障）。
 
-每个节点满足瞬态生物热方程：
+整体数据复现平均人体：体重 73.4 kg、体表面积约 1.85 m²、体脂率 14%、基础代谢 87.1 W、心输出量 4.9 L/min、基础皮肤血流 0.4 L/min、基础皮肤湿润度 6%。各体段组织层外半径与节点数取自 Fiala 1999 Table 2（如头部：脑 r = 8.60 cm（5 节点）、骨 r = 10.05（2）、脂肪 r = 10.20（2）、皮肤 r = 10.40（4））。
 
-$$\rho c \frac{\partial T}{\partial t} = \nabla \cdot (k \nabla T) + q_m + \beta (T_{\text{bla}} - T)$$
+### 2.2 组织热物理与生理参数
 
-其中：
-- $\rho$：组织密度 [kg/m³]
-- $c$：组织比热容 [J/(kg·K)]
-- $k$：组织导热系数 [W/(m·K)]
-- $q_m$：组织体积产热率 [W/m³]，包含基础代谢、活动产热与颤抖产热
-- $\beta = \rho_{\text{blood}} c_{\text{blood}} w_{\text{bl}}$：血流热容系数 [W/(m³·K)]
-- $T_{\text{bla}}$：动脉血温度 [°C]
-- $w_{\text{bl}}$：局部血流灌注率 [s⁻¹]
+| 组织 | $k$ [W/(m·K)] | $\rho$ [kg/m³] | $c$ [J/(kg·K)] | $w_{bl,0}$ [L·s⁻¹·m⁻³] | $q_{m,0}$ [W/m³] |
+|:---|:---:|:---:|:---:|:---:|:---:|
+| 脑 | 0.49 | 1080 | 3850 | 10.132 | 13400 |
+| 肺 | 0.28 | 550 | 3718 | CO（心输出量） | 600 |
+| 骨（头/面） | 1.16 | 1500 | 1591 | 0 | 0 |
+| 骨 | 0.75 | 1357 | 1700 | 0 | 0 |
+| 肌肉 | 0.42 | 1085 | 3768 | 0.538 | 684 |
+| 内脏 | 0.53 | 1000 | 3697 | 4.31 | 4100 |
+| 脂肪 | 0.16 | 850 | 2300 | 0.0036 | 58 |
+| 皮肤 | 0.47 | 1085 | 3680 | 体段相关¹ | 368 |
 
-模型采用径向离散与 TDMA（Thomas 算法）求解三对角线性系统，外层节点与环境边界条件耦合。采用隐式欧拉时间推进（无条件稳定，支持可配置时间步长）。
+¹ 体段皮肤基础灌注率 [L·s⁻¹·m⁻³]：头 5.48、面 11.17、颈 6.80、肩 1.01、胸 1.58、腹 1.44、臂 1.10、手 4.54、腿 1.05、足 1.50。血液：$\rho_{bl} = 1069$ kg/m³，$c_{bl} = 3650$ J/(kg·K)。
 
-### 1.3 对流换热系数
+### 2.3 生物热方程与数值格式
 
-节段表面对流换热系数由混合对流关联式确定：
+每个组织节点服从 Pennes (1948) 生物热方程（极/球坐标）：
 
-$$h_c = \max\left( \sqrt[3]{h_{\text{nat}}^3 + h_{\text{frc}}^3}, \; h_{\text{mix}} \right)$$
+$$\rho c \frac{\partial T}{\partial t} = k \left( \frac{\partial^2 T}{\partial r^2} + \frac{\omega}{r} \frac{\partial T}{\partial r} \right) + \rho_{bl} c_{bl} w_{bl} (T_{bla} - T) + q_m$$
 
-其中：
+其中 $\omega = 1$（圆柱）/ 2（球），$T_{bla}$ 为动脉血温。离散采用**控制体积有限体积法**（节点位于组织层外半径，控制体界面取相邻节点半径中点，材料界面按串联热阻调和），时间推进为 **Crank–Nicholson**（$\theta = 0.5$，$\Delta t > 120$ s 时退化为全隐式），血液灌注项与边界条件取隐式，每个体段形成三对角方程组并以 Thomas 算法（TDMA）求解。体段之间通过中央血池耦合，每步迭代 2 次（主动系统 → 血液循环 → 边界条件 → 求解）。
 
-$$h_{\text{nat}} = A_{\text{nat}} \cdot |T_{\text{sk}} - T_a|^{0.25}$$
+## 3. 代谢产热
 
-$$h_{\text{frc}} = A_{\text{frc}} \cdot v_a^{0.5}$$
+节点代谢率为基础值与增量之和：
 
-$$h_{\text{mix}} = A_{\text{mix}} \cdot |T_{\text{sk}} - T_a|^{0.25} \cdot v_a^{0.25}$$
+$$q_m = q_{m,bas,0} + \Delta q_{m,bas} + q_{m,sh} + q_{m,w}$$
 
-$v_a$ 为有效空气速度 [m/s]，综合考虑环境风速与人体行走速度：
+- **局部自主调节（van't Hoff Q₁₀ 效应）**：$\Delta q_{m,bas} = q_{m,bas,0}\left[2^{(T - T_0)/10} - 1\right]$，$T_0$ 为该节点的中性态设定温度（见 §8）。
+- **寒战产热**：$q_{m,sh} = a_{sh,i} \cdot \mathrm{SH} / V_{msc,i}$，仅作用于肌肉层，$a_{sh}$ 为分配系数。
+- **运动产热**：$q_{m,w} = c_{w,i} \cdot H / V_{msc,i}$，$c_w$ 为工作负荷分配系数（站姿/坐姿两套，Fiala 1999/2012）。内部工作负荷：
 
-$$v_a = \begin{cases}
-\sqrt{v_{\text{wind}}^2 + v_{\text{walk}}^2}, & v_{\text{walk}} \leq 1.2 \, \text{m/s} \\
-v_{\text{wind}} + 0.4 \, v_{\text{walk}}, & v_{\text{walk}} > 1.2 \, \text{m/s}
-\end{cases}$$
+$$H = \mathrm{act} \cdot \frac{M_{bas,0}}{\mathrm{act}_{bas}} (1 - \eta) - M_{bas,0}, \qquad \eta = \begin{cases} 0 & \mathrm{act} < 1.6 \text{ met} \\ 0.2 \tanh(0.39\,\mathrm{act} - 0.60) & \mathrm{act} \geq 1.6 \text{ met} \end{cases}$$
 
-### 1.4 辐射换热
+其中 $M_{bas,0} = 87.1$ W，$\mathrm{act}_{bas} = 0.8$ met（静卧），$\eta$ 为人体机械效率（Wyndham 回归）。
 
-采用线性化辐射换热系数：
+## 4. 血液循环与逆流换热
 
-$$h_r = 4 \sigma \left( 273.15 + \frac{T_{\text{sk}} + T_{\text{MRT}}}{2} \right)^3$$
+血液系统由中央血池、逆流换热器（CCX）与组织灌注路径组成。体段静脉血温为灌注加权组织温度：
 
-其中 $\sigma = 5.67 \times 10^{-8}$ W/(m²·K⁴)。有效辐射面积为表面积乘以姿态因子 $f_{\text{eff}}$：
+$$T_{blv} = \frac{\sum_r \beta_r V_r T_r}{\sum_r \beta_r V_r}, \qquad \beta_r = \rho_{bl} c_{bl} w_{bl,r}$$
 
-| 姿态 | $f_{\text{eff}}$ |
-|:---:|:---:|
-| 站立 | 0.80 |
-| 坐姿 | 0.74 |
+逆流换热系数 $h_x$（W/K，Fiala 1999 Table 2：肩 0.8、臂 4.13、手 0.57、腿 6.90、足 3.40，中央体段为 0）下，体段动脉血温为：
 
-### 1.5 服装热阻模型
+$$T_{bla} = \frac{\rho_{bl} c_{bl} \int w_{bl}\,dV \cdot T_{blp} + h_x \cdot T_{blv}}{\rho_{bl} c_{bl} \int w_{bl}\,dV + h_x}$$
 
-服装总热阻 $I_{\text{cl}}$ [clo] 可手动指定，也可由 UTCI 自适应服装模型自动确定。服装外表面积系数：
+中央血池温度按全体段静脉回流（经 CCX 回温后）的灌注加权平均更新，并施加松弛因子 $\alpha_{blp}$（默认 0.85）。非中性或运动状态下，非皮肤组织灌注率随局部代谢按增益系数 $\mu_{bl} = 0.932$ K⁻¹（Stolwijk 1971）增加：$\beta = \beta_0 + \mu_{bl} \Delta q_m$。
 
-$$f_{\text{cl}} = 1.0 + 0.31 \, I_{\text{cl}}$$
+## 5. 主动调节系统
 
-服装蒸发效率：
+调节系统以敏感度加权平均皮温 $T_{sk,m}$、下丘脑温度 $T_{hy}$ 及皮温变化率（负向项，K/min）为输入信号，由非线性控制方程（Fiala et al. 2001; 2012）给出四个整体效应量：
 
-$$\eta_{\text{cl}} = \frac{1}{1 + h_c I_{\text{cl}} / i_m}$$
+$$\begin{aligned}
+\mathrm{SH} &= 10\left[\tanh(0.48\,\Delta T_{sk,m} + 3.62) - 1\right]\Delta T_{sk,m} - 27.9\,\Delta T_{hy} + 1.7\,\Delta T_{sk,m}\,\dot{T}_{sk,m}^{(-)} - 28.6 \\
+\mathrm{CS} &= 35\left[\tanh(0.34\,\Delta T_{sk,m} + 1.07) - 1\right]\Delta T_{sk,m} + 3.9\,\Delta T_{sk,m}\,\dot{T}_{sk,m}^{(-)} \\
+\mathrm{DL} &= 21\left[\tanh(0.79\,\Delta T_{sk,m} - 0.70) + 1\right]\Delta T_{sk,m} + 32\left[\tanh(3.29\,\Delta T_{hy} - 1.46) + 1\right]\Delta T_{hy} \\
+\mathrm{SW} &= \left[0.8\tanh(0.59\,\Delta T_{sk,m} - 0.19) + 1.2\right]\Delta T_{sk,m} + \left[5.7\tanh(1.98\,\Delta T_{hy} - 1.03) + 6.3\right]\Delta T_{hy}
+\end{aligned}$$
 
-其中 $i_m = 0.38$ 为服装透湿指数，$I_{\text{cl}}$ 需转换为 [m²·K/W]（$1 \, \text{clo} = 0.155 \, \text{m²·K/W}$）。
+约束：SH ∈ [0, 350] W 且经运动产热补偿（$\mathrm{SH} \leftarrow \max(0, \mathrm{SH} - H)$）；CS ∈ [0, 600]；SW ∈ [0, 23] g/min；老年人（>65 岁）对 SH 与 SW 施加衰减因子（默认 0.75）。
 
-UTCI 自适应服装模型（Havenith 2012）分段线性插值锚点：
+**局部分布**（分配系数 $a_{sw}, a_{dl}, a_{cs}, a_{sh}$ 见 Fiala 2012 Table 4，合计各为 1）：
 
-| 空气温度 [°C] | 服装热阻 [clo] |
-|:---:|:---:|
-| ≤ -5 | 1.30 |
-| 5 | 1.05 |
-| 15 | 0.80 |
-| 26 | 0.55 |
-| 32 | 0.40 |
-| 36 | 0.30 |
-| ≥ 36 | 0.30 |
+- 体段皮肤血流：$\beta_i = \dfrac{\beta_{0,i} + a_{dl,i}\,\mathrm{DL}}{1 + a_{cs,i}\,\mathrm{CS}\, e^{-\mathrm{DL}/80}} \times 2^{(T_{sk,i} - T_{sk,i,0})/10}$ [W/K]
+- 局部汗率：$\dot{m}_{sw,i} = a_{sw,i}\,\mathrm{SW} \times 2^{(T_{sk,i} - T_{sk,i,0})/10}$ [g/min]
+- 局部寒战/运动产热见 §3。
 
-### 1.6 蒸发散热
+## 6. 与环境的热交换
 
-最大潜在蒸发散热：
+### 6.1 对流与辐射
 
-$$E_{\text{max}} = h_{\text{le}} \, \eta_{\text{cl}} \, (p_{\text{sk,sat}} - p_a) \, A$$
+局部对流换热系数按 Wang (1990) 实验关联式（自然/强制混合对流）：
 
-其中 $h_{\text{le}} = h_c \cdot 0.0165$ 为蒸发换热系数 [W/(m²·Pa)]，$p_a$ 为环境水蒸气分压 [Pa]，$p_{\text{sk,sat}}$ 为皮肤表面饱和蒸气压 [Pa]。
+$$h_{c,mix} = \sqrt{a_{nat}\sqrt{|T_{bs} - T_a|} + a_{frc} v_{ar} + a_{mix}}$$
 
-实际蒸发散热：
+系数 $a_{nat}, a_{frc}, a_{mix}$ 按体段取值（Fiala 1999/2012 Table 3）。长波辐射以有效辐射面积视角因子 $\psi_i$（站姿/坐姿）线性化：
 
-$$Q_{\text{evap}} = w_{\text{total}} \, E_{\text{max}}$$
+$$q_R = \sigma \varepsilon_{bs} \psi_i \left( T_{bs}^{*2} + T_{env}^{*2} \right) \left( T_{bs}^* + T_{env}^* \right) (T_{bs} - T_{env})$$
 
-皮肤总湿润度由基础不感蒸发与出汗共同贡献：
+体段干换热经服装串联热阻合成：
 
-$$w_{\text{total}} = w_{\text{insensible}} + (1 - w_{\text{insensible}}) \, w_{\text{sw}}$$
+$$U_{cl}^* = \frac{1}{R_{cl} + \dfrac{1}{f_{cl}(h_{c,mix} + h_R)}}, \qquad q_{dry} = U_{cl}^* (T_{bs} - T_{env}), \quad T_{env} = \frac{h_c T_a + h_R T_{mrt}}{h_c + h_R}$$
 
-其中 $w_{\text{insensible}}$ 默认 0.06（Gagge 1971），$w_{\text{sw}}$ 由出汗率与 $E_{\text{max}}$ 计算。
+### 6.2 风速廓线
 
-### 1.7 主动体温调节系统
+输入风速按 1.5 m 行人高度给出，先换算为 10 m 气象风速（UTCI 口径），再按 Oke (1987) 对数廓线（粗糙度 $z_0 = 0.01$ m）折算到各体段中心高度：$v_a = v_{10}\,\ln(Z/z_0)/\ln(10/z_0)$。相对风速 $v_{ar} = \sqrt{v_w^2 + v_a^2}$（步行方向各向平均近似）。
 
-模型以平均皮肤温度 $T_{\text{sk,m}}$ 与下丘脑温度 $T_{\text{hy}}$ 为反馈信号，调节四项生理响应。
+### 6.3 皮肤蒸发与汗液蓄积
 
-控制方程（Fiala 1998/2001）：
+皮肤蒸发模型保证各体段表面的水-热平衡（Fiala et al. 2012, Eq. 9）：
 
-**颤抖产热 [W]**：
+$$\frac{p_{sk} - p_a}{R_{e,cl}} = \lambda_{H_2O} \frac{d m_{sw}}{A_{sk}\,dt} + \frac{p_{osk,sat} - p_{sk}}{R_{e,osk}}$$
 
-$$Sh = \max\left( 0, \; 10[\tanh(0.51 \Delta T_{\text{sk}} + 4.19) - 1] \Delta T_{\text{sk}} - 27.5 \Delta T_{\text{hy}} - 28.5 \right)$$
+外层皮肤透湿率 $1/R_{e,osk} = 0.003$ W/(m²·Pa)（ISO 7730），对应基础皮肤湿润度 6%；总蒸发阻力 $R_{e,cl}$ 为服装湿阻加边界空气层湿阻 $0.06/h_c$（Havenith et al. 2012, Eq. 22-23）。当解出的皮表水汽压 $p_{sk}$ 超过饱和值 $p_{sk,sat}$ 时钳位于饱和值，未蒸发汗液在表面积蓄（上限 35 g/m²，超出即滴落，Jones & Ogawa 1992）。皮肤湿润度 $w = E_{evap}/E_{max}$。
 
-**血管收缩 [-]**：
+### 6.4 呼吸散热
 
-$$Cs = \max\left( 0, \; 35[\tanh(0.29 \Delta T_{\text{sk}} + 1.11) - 1] \Delta T_{\text{sk}} - 7.7 \Delta T_{\text{hy}} \right)$$
+采用 Fanger (1973) 形式（显热 + 潜热，随肺通气量即整体代谢 $\int q_m dV$ 变化）：
 
-**血管舒张 [W/K]**：
+$$E_{rsp} = 3.233 \int q_m\,dV \left( 0.0277 - 6.5 \times 10^{-5} T_a - 4.91 \times 10^{-6} p_a \right)$$
+$$C_{rsp} = 1.44 \times 10^{-3} \int q_m\,dV \left( 32.6 - 0.934\, T_a + 1.96 \times 10^{-4} p_a \right)$$
 
-$$Dl = \max\left( 0, \; 16[\tanh(1.92 \Delta T_{\text{sk}} - 2.53) + 1] \Delta T_{\text{sk}} + 30[\tanh(3.51 \Delta T_{\text{hy}} - 1.48) + 1] \Delta T_{\text{hy}} \right)$$
+总呼吸散热分配于呼吸道体段：肺 50%、面 25%、颈 25%。
 
-**出汗率 [g/min]**：
+## 7. 服装模型
 
-$$Sw = \max\left( 0, \; \min\left( 30, \; [0.65 \tanh(0.82 \Delta T_{\text{sk}} - 0.47) + 1.15] \Delta T_{\text{sk}} + [5.6 \tanh(3.14 \Delta T_{\text{hy}} - 1.83) + 6.4] \Delta T_{\text{hy}} \right) \right)$$
+- **实际环境**：用户给定整体服装热阻 $I_{cl}$ [clo]，均匀分配于各体段（面部裸露），$f_{cl} = 1 + 1.81 I_{cl}$；服装湿阻 $R_{e,cl} = 0.06 I_{cl}/i_m$（$i_m = 0.38$）。
+- **参考环境**：自适应服装模型（Havenith et al. 2012），局部 $I_{cl}$ 为气温的指数函数（头/躯干/下臂/手/上腿/下腿/足七类），极寒下向专用防寒服过渡。
+- **风与行走修正**：总热阻修正 $\mathrm{CORR}\,I_T = \exp[-0.0512(v_{ar} - 0.4) + 0.794 \times 10^{-3}(v_{ar} - 0.4)^2 - 0.0639 v_w]$，空气层热阻 $I_{a,r} = 0.0853(0.92 e^{-0.15 v_{ar} - 0.22 v_w} - 0.0045)$，并回算为 $I_{cl}$ 修正因子；湿阻修正 $\mathrm{CORR}\,R_{eT} = \exp[-0.468(v_{ar} - 0.15) + 0.080(v_{ar} - 0.15)^2 - 0.874 v_w + 0.358 v_w^2]$（ISO 9920 / ISO 11079 体系）。
 
-其中：
-- $\Delta T_{\text{sk}} = T_{\text{sk,m}} - T_{\text{sk,0}}$，$T_{\text{sk,0}} = 34.4$ °C
-- $\Delta T_{\text{hy}} = T_{\text{hy}} - T_{\text{hy,0}}$，$T_{\text{hy,0}} = 37.0$ °C
+## 8. 中性态自校准（调节设定点）
 
-皮肤血流修正（Fiala 1998 Eq. 4.8）：
+调节系统的全部设定点（$T_{sk,m,set}$、$T_{hy,set}$、各组织节点 $T_0$、局部皮肤 $T_{sk,i,0}$、血池温度）通过一次内部**热中性稳态模拟**获得：裸体、静卧 0.8 met、$T_a = T_{sr} = 30$ °C、$v = 0.05$ m/s、rh = 40%、基础血流与基础代谢（Fiala 1999 Table 3）。由此保证中性态下调节响应严格为零（定义一致性），并与文献值（$T_{sk,m} = 34.3$ °C、$T_{hy} = 37.0$ °C、$T_{re} = 36.9$ °C）对照自检（偏差 > 0.7 K 时给出提示）。
 
-$$\beta_{\text{skin}} = \beta_{\text{skin,0}} \cdot \frac{1 + D_{\text{dl}} Dl \, e^{-Dl/50}}{1 + D_{\text{cs}} Cs} \cdot 2^{(T_{\text{skin}} - 34.4)/10}$$
+## 9. 动态热感觉（DTS）
 
-其中 $D_{\text{dl}}$、$D_{\text{cs}}$ 为节段特异性分布系数。
+$$DTS = 3 \tanh\left[ a\,\Delta T_{sk,m} + g + \frac{0.11\,\dot{T}_{sk,m}^{(-)} + 1.91\, e^{-0.681 t}\, \dot{T}_{sk,m,\max}^{(+)}}{1 + g} \right]$$
 
-年龄修正：当年龄 > 65 岁时，血管收缩、血管舒张与出汗响应乘以 `AgeAttenuation` 系数（默认 0.75）。
+$$g = 7.94 \exp\left( \frac{-0.902}{\Delta T_{hy} + 0.4} + \frac{7.612}{\Delta T_{sk,m} - 4} \right)$$
 
-性别修正：女性基础代谢率乘以 `SexMetFactor`（默认 0.90，ISO 8996 Annex B）。
+其中 $a = 0.30$ K⁻¹（$\Delta T_{sk,m} < 0$）/ $1.08$ K⁻¹（$\Delta T_{sk,m} > 0$）；$\dot{T}_{sk,m}^{(-)}$ 为负向皮温变化率（K/min）；$\dot{T}_{sk,m,\max}^{(+)}$ 为正向速率峰值，自出现时刻起按 $e^{-0.681t}$ 衰减（$t$ 以 min 计）；分母极点已做防护。
 
-### 1.8 呼吸热损失
+## 10. 等效温度（EqT）求解
 
-按 Fiala（1998）§3.4.5：
+遵循 Bröde et al. (2012) 的操作化流程：
 
-$$C_{\text{res}} = 0.0014 \, M \, (34 - T_a) \quad [\text{W/m²}]$$
+1. **实际环境模拟**：以用户个体与环境运行 $D$ 分钟动态模拟，于 $t_1 = 0.25D$ 与 $t_2 = D$ 采样 7 项生理应变指标：直肠温度（腹内脏核心）、平均皮肤温度（敏感度加权）、面部皮肤温度、皮肤血流（占基础值 %）、汗率 [g/min]、皮肤湿润度 [%]、寒战 [W]。
+2. **响应指数**：14 个变量（7 指标 × 2 时刻）经主成分分析第一主成分线性组合：
 
-$$E_{\text{res}} = 0.0023 \, M \, (44 - p_{a,\text{mmHg}}) \quad [\text{W/m²}]$$
+$$\mathrm{RI} = \sum_i sc_i \frac{x_i - AM_i}{SD_i}$$
 
-其中 $p_{a,\text{mmHg}} = p_{a,\text{hPa}} \times 0.75006$。总呼吸热损失 $Q_{\text{res}} = (C_{\text{res}} + E_{\text{res}}) A_d$，并从活动产热中扣除。
+各 $AM$、$SD$、$sc$ 取自 Bröde et al. (2012) Table 2（如直肠温度 30/120 min：AM = 36.99/37.43 °C，SD = 0.39/1.15，sc = 0.097/0.101）。
+3. **参考曲线**：对参考环境在 $T_a \in [-50, 70]$ °C（0.5 K 网格）预计算响应指数曲线（按暴露时长与步长缓存，单调化处理），对实际响应指数反插值得到 EqT。
 
-### 1.9 代谢产热
+由此，EqT 在参考工况下恒等于气温（定义自洽），并随暴露时长、代谢、服装、个体参数连续变化。
 
-代谢率 $M$ [W/m²] 可手动输入，也可由步行速度自动计算（ISO 8996）：
+## 11. 数值实现与数据链
 
-$$M = 58 + 70 \, v_{\text{walk}}$$
+- 求解流程：中性态自校准（一次性）→ 参考曲线（按 $D$、$\Delta t$ 缓存）→ 逐工况实际模拟 + 响应指数 + EqT + DTS。
+- 步长默认 $\Delta t = 60$ s（Crank–Nicholson + 每步 2 次外迭代）；建议在极端热湿工况下以 30/15 s 验证收敛。
+- 输入链：HTE 结构化环境（气温、MRT、RH/水汽压、1.5 m 风速）→ 本模块（内部换算 10 m 风口径）→ 逐时 EqT/DTS/皮温/核心温度/汗率/寒战输出。
+- 解剖固定为 Fiala 参考人（73.4 kg）；体重/身高输入当前不改变解剖（文档化说明）。
 
-其中 $v_{\text{walk}}$ 为行走速度 [m/s]。例如 $v=0$ 时 $M=58$ W/m²（静息），$v=1.1$ 时 $M=135$ W/m²（步行 4 km/h）。
+## 12. 适用性与局限
 
-机械效率：
+- 模型经广泛验证（5–50 °C、0.8–9 met；局部/平均皮温典型偏差 ±1 K、核心温度 ±0.3 K、寒战/出汗 ±30 W、感觉 ±1 级，Fiala et al. 2012; Psikuta et al. 2012）。
+- 未包含体适能、热适应/习服对调节的影响（UTCI-Fiala 原模型的既定边界）；心输出量在运动下不升高（肺灌注恒为基础值）。
+- 呼吸散热采用 Fanger 简化式（与 UTCI-Fiala 一致）；扩散透湿为单层近似。
+- EqT 为**自定义等效温度**，与标准 UTCI 多项式在定义域内趋势一致，但数值不等价，不应混用称谓。
 
-$$\eta = \begin{cases}
-0, & M \leq 1.6 \, \text{met} \\
-0.39 \, \text{met} - 0.60, & M > 1.6 \, \text{met}
-\end{cases}$$
-
-有效活动产热：
-
-$$H_{\text{wk}} = (M - 0.8 \times 58.2) \, A_d \, (1 - \eta) - Q_{\text{res}}$$
-
-该产热按体积均匀分配到所有组织层。
-
-### 1.10 瞬态逼近法等效温度求解
-
-等效温度定义为：在参考环境（$M_{\text{ref}}$、$v_{\text{ref}}$、$RH_{\text{ref}}$、$I_{\text{cl,ref}}$）下，使参考人体产生与实际环境相同生理应变指标 $S$ 的空气温度。
-
-参考人体默认（UTCI）：$M_{\text{ref}} = 135$ W/m²，$v_{\text{ref}} = 0.5$ m/s，$RH_{\text{ref}} = 50\%$，$I_{\text{cl,ref}} = 0.5$ clo。
-
-在极端环境条件下，稳态生物热方程可能不存在物理可行的解。为此，本模块采用瞬态逼近法替代稳态求解：
-
-算法流程：
-1. 在实际环境下，从中性初始状态（$T_{\text{sk,0}} = 34.4$ °C，$T_{\text{core,0}} = 37.0$ °C）运行可配置时长的瞬态模拟（默认 30 分钟，时间步长 60 秒），通过隐式欧拉法求解瞬态生物热方程，得到 $T_{\text{sk}}$、$T_{\text{core}}$，并计算生理应变指标 $S_{\text{actual}}$。
-2. 构建参考人体，服装固定为 $I_{\text{cl,ref}}$。
-3. 在 $[0, \max(T_a, \text{MRT}) + 20]$ °C 范围内二分搜索参考空气温度 $T_r$，每次执行瞬态模拟并计算 $S_{\text{ref}}$。
-4. 当 $|S_{\text{ref}} - S_{\text{actual}}|$ 最小时，$T_r$ 即为 EqT。
-
-生理应变指标定义为：
-
-$$S = (T_{\text{sk}} - 34.4) + 3.0 \times (T_{\text{core}} - 37.0)$$
-
-可配置参数：
-- `TransientDuration`：瞬态模拟时长（秒，默认 1800）
-- `TransientTimeStep`：瞬态模拟时间步长（秒，默认 60）
-
-### 1.11 动态热感觉 DTS
-
-DTS 将内部应激指数 S 通过 tanh 映射到 [-3, +3] 区间：
-
-$$DTS = 3 \tanh(S)$$
-
-内部应激指数 S 的组成（Fiala 1998/2003）：
-
-$$S = f_{\text{sk}} + \phi + \tau_{\text{neg}} + \tau_{\text{pos}} + f_{\text{core}} + f_{\text{ex}} + f_{\text{wet}}$$
-
-各项：
-- 皮肤温度贡献：$f_{\text{sk}} = b_1 (T_{\text{sk}} - T_{\text{sk,0}})$，其中 $b_1 = 1.026$（过热）或 $0.298$（过冷）
-- 核心温度交互项 $\phi$：仅在 $\Delta T_{\text{hy}} > 0$ 且 $\Delta T_{\text{sk}} < 5$ K 时非零
-- 动态负效应：$\tau_{\text{neg}} = 0.114 \, dT_{\text{sk}}/dt \cdot \phi$（当 $dT_{\text{sk}}/dt < 0$）
-- 核心直接贡献：$f_{\text{core}} = 0.3 \, \Delta T_{\text{hy}}$
-- 运动耐受偏移：$f_{\text{ex}} = -0.035$（当 $M > 100$ W/m²）
-- 皮肤湿润贡献：$f_{\text{wet}} = 1.5 \max(0, w_{\text{sk}} - 0.06)$
-
-设定点随代谢率修正：
-
-$$T_{\text{sk,0}} = 34.4 - 0.028 (M - 58.2)$$
-
-$$T_{\text{hy,0}} = 37.0 + 0.0015 (M - 58.2)$$
-
----
-
-## 2. 人体生理组件（HumanPhysiology.cs）
-
-### 2.1 功能说明
-
-用于配置人体生理与活动参数，输出结构化的 `UtciHumanSet` 数据，供模拟器使用。支持代谢率手动输入或按步行速度自动计算，支持服装热阻手动输入或由 UTCI 服装模型自动调整。
-
-### 2.2 输入参数
-
-| 索引 | 参数 | 标识 | 类型 | 默认值 | 说明 |
-|:---:|:---:|:---:|:---:|:---:|:---|
-| 0 | AutoMet | AutoMet | Boolean | true | 是否根据 WalkSpeed 自动计算代谢率 |
-| 1 | MetRate | M | Number | 80.0 | 代谢产热 [W/m²]，AutoMet=true 时忽略 |
-| 2 | WalkSpeed | Vw | Number | 1.1 | 行走/跑步速度 [m/s]，用于 AutoMet 与有效风速 |
-| 3 | Posture | Pos | Integer | 0 | 姿态：0=站立，1=坐姿 |
-| 4 | AutoClo | AutoClo | Boolean | false | 是否由空气温度自动调整服装热阻（在 HumanThermalEnvironment 中执行） |
-| 5 | CloValue | Icl | Number | 0.5 | 服装热阻 [clo]，AutoClo=false 时使用 |
-| 6 | BodyWeight | W | Number | 73.5 | 体重 [kg] |
-| 7 | BodyHeight | H | Number | 1.75 | 身高 [m] |
-| 8 | Age | Age | Number | 35.0 | 年龄 [岁] |
-| 9 | Sex | Sex | Integer | 0 | 性别：0=男性，1=女性 |
-
-**参数约束：**
-- WalkSpeed：0–8 m/s，超出时警告并截断
-- BodyWeight：≥30 kg
-- BodyHeight：≥1.0 m
-- Posture：0 或 1，否则重置为 0
-- Sex：0 或 1，否则重置为 0
-- AutoMet=false 时，若 MetRate 与 WalkSpeed 不一致（差值 > 30 W/m²）会发出警告
-
-### 2.3 输出参数
-
-| 索引 | 参数 | 说明 |
-|:---:|:---:|:---|
-| 0 | HumanPhysiology | 结构化人体/活动数据（UtciHumanSet） |
-
----
-
-## 3. 人体热环境组件（HumanThermalEnvironment.cs）
-
-### 3.1 功能说明
-
-用于配置环境参数，输出结构化的 `UtciWeatherSet` 数据。内置 Goff-Gratch 饱和蒸气压公式，支持由相对湿度自动计算实际水汽压。
-
-### 3.2 输入参数
-
-| 索引 | 参数 | 标识 | 类型 | 默认值 | 说明 |
-|:---:|:---:|:---:|:---:|:---:|:---|
-| 0 | AirTemp | Ta | Number | 26.0 | 空气干球温度 [°C] |
-| 1 | MRT | MRT | Number | 26.0 | 平均辐射温度 [°C]，未输入时默认等于 Ta |
-| 2 | RH | RH | Number | 50.0 | 相对湿度 [%] |
-| 3 | AutoVP | AutoVP | Boolean | true | 是否由 RH 自动计算实际水汽压 |
-| 4 | VP | VP | Number | 16.8 | 实际水汽压 [hPa]，AutoVP=false 时使用 |
-| 5 | WindSpeed | Va | Number | 1.0 | 1.5 m 行人高度风速 [m/s] |
-| 6 | Pressure | P | Number | 1013.25 | 大气压 [hPa] |
-
-**参数约束：**
-- RH：0–100%，超出时截断
-- WindSpeed：0.01–17.0 m/s，超出时截断
-- Pressure：≤0 时回退为 1013.25 hPa
-
-### 3.3 Goff-Gratch 饱和蒸气压
-
-实际水汽压：
-
-$$p_a = p_{\text{sat}}(T_a) \cdot \frac{RH}{100}$$
-
-饱和蒸气压 $p_{\text{sat}}$ [hPa] 由 Goff-Gratch 公式计算：
-
-$$\log_{10} p_{\text{sat}} = -7.90298 \left(\frac{T_{\text{st}}}{T} - 1\right) + 5.02808 \log_{10}\left(\frac{T_{\text{st}}}{T}\right) - 1.3816 \times 10^{-7} \left(10^{11.344(1 - T/T_{\text{st}})} - 1\right) + 8.1328 \times 10^{-3} \left(10^{-3.49149(T_{\text{st}}/T - 1)} - 1\right) + \log_{10}(1013.246)$$
-
-其中 $T_{\text{st}} = 373.16$ K，$T = 273.15 + T_a$ [K]。
-
-### 3.4 输出参数
-
-| 索引 | 参数 | 说明 |
-|:---:|:---:|:---|
-| 0 | Human Thermal Environment | 结构化气象/环境数据（UtciWeatherSet） |
-
----
-
-## 4. 模拟基础设置组件（HumanSimulationBaseSettings.cs）
-
-### 4.1 功能说明
-
-暴露内部求解器参数，供高级用户覆盖默认值。若未连接，模拟器使用 PET 默认值（$M=80$ W/m²，$v=0.1$ m/s，$RH=50\%$，$I_{\text{cl}}=0.5$ clo）。
-
-### 4.2 输入参数
-
-| 索引 | 参数 | 标识 | 单位 | 默认值 | 说明 |
-|:---:|:---:|:---:|:---:|:---:|:---|
-| 0 | RefMetRate | Mref | W/m² | 135.0 | 参考代谢率，UTCI=135，PET=80，PMV=70 |
-| 1 | RefWindSpeed | Vref | m/s | 0.5 | 参考风速，UTCI=0.5，PET=0.1 |
-| 2 | RefRH | RHref | % | 50.0 | 参考相对湿度 |
-| 3 | RefIcl | Iclref | clo | 0.5 | 参考服装热阻 |
-| 4 | EqTSearchIter | EqTN | - | 20 | EqT 二分搜索迭代次数 |
-| 5 | InsensibleDiff | wDiff | - | 0.06 | 不感蒸发基础皮肤湿润度 |
-| 6 | AgeAttenuation | AgeAtt | - | 0.75 | >65 岁体温调节响应衰减系数 |
-| 7 | SexMetFactor | SexMet | - | 0.90 | 女性基础代谢相对男性比例 |
-| 8 | TransientDuration | TDur | s | 1800 | 瞬态模拟时长（秒） |
-| 9 | TransientTimeStep | TStep | s | 60 | 瞬态模拟时间步长（秒） |
-| 10 | BlpRelax | Alpha | - | 0.85 | 血池温度松弛因子（0.1–1.0） |
-
-**参数约束：** 各参数超出典型范围时发出警告并截断到合理区间。
-
-### 4.3 输出参数
-
-| 索引 | 参数 | 说明 |
-|:---:|:---:|:---|
-| 0 | SimBaseSet | 模拟基础设置（SimulationSettings） |
-
----
-
-## 5. 人体热调节模拟器组件（HumanThermoregulationSimulator.cs）
-
-### 5.1 功能说明
-
-核心求解组件，接收结构化的环境数据、人体数据与可选基础设置，并行求解每个状态点的 EqT、DTS 及生理响应。
-
-### 5.2 输入参数
-
-| 索引 | 参数 | 标识 | 类型 | 说明 |
-|:---:|:---:|:---:|:---:|:---|
-| 0 | Human Thermal Environment | HTE | Generic List | 来自 Human Thermal Environment 的结构化环境数据 |
-| 1 | Human Physiology | HP | Generic List | 来自 Human Physiology 的结构化人体数据；单条时会广播到所有环境条目 |
-| 2 | SimBaseSet | SBS | Generic | 来自 Simulation Base Settings 的基础设置（可选） |
-| 3 | Run | Run | Boolean | 设为 true 执行模拟 |
-
-**批量规则：**
-- 环境条目数 $n$ 与人体条目数需为 1:1，或人体条目数为 1（自动广播）
-- $n > 1000$ 时会提示批量较大
-
-### 5.3 输出参数
-
-| 索引 | 参数 | 标识 | 说明 |
-|:---:|:---:|:---:|:---|
-| 0 | EquivTemp | EqT | 生理等效温度 [°C] |
-| 1 | DTS | DTS | 动态热感觉 [-3 到 +3] |
-| 2 | MeanSkinTemp | Tsk | 面积加权平均皮肤温度 [°C] |
-| 3 | CoreTemp | Tco | 下丘脑（核心）温度 [°C] |
-| 4 | SweatRate | Sw | 总出汗率 [g/min] |
-| 5 | Shivering | Sh | 总颤抖产热 [W] |
-
----
-
-## 6. 数据结构与 Grasshopper 封装
-
-模块在 `ThermalComfort.Core` 命名空间定义以下核心数据结构：
-
-| 数据结构 | 说明 |
-|:---:|:---|
-| `UtciWeatherSet` | 环境参数容器（Ta、RH、Va、MRT、VP、P） |
-| `UtciHumanSet` | 人体/活动参数容器（M、Vw、Posture、Icl、W、H、Age、Sex 等） |
-| `SimulationSettings` | 求解器与参考环境设置 |
-| `UtciResultSet` | 完整结果容器（EqT、DTS、温度、调节响应、热平衡分量） |
-
-对应的 Grasshopper Goo 包装类：
-
-| Goo 类 | 类型名称 | 说明 |
-|:---:|:---:|:---:|
-| `GH_UtciWeatherSet` | UTCI Weather Set | 环境数据在 Grasshopper 线缆中的封装 |
-| `GH_UtciHumanSet` | UTCI Human Set | 人体数据在 Grasshopper 线缆中的封装 |
-| `GH_SimulationSettings` | Simulation Settings | 基础设置在 Grasshopper 线缆中的封装 |
-| `GH_UtciResultSet` | EqT Result Set | 结果在 Grasshopper 线缆中的封装 |
-
----
-
-## 7. 使用注意事项
-
-1. **MRT 输入**：建议使用本插件的 MRT 模块（SolarCal 或 RayMan）计算平均辐射温度，以获得室外环境的辐射修正。
-2. **风速高度**：WindSpeed 应为 1.5 m 行人高度风速；若输入为气象站 10 m 风速，需先按对数廓线转换。
-3. **服装模型**：AutoClo=true 时，HumanThermalEnvironment 组件会自动根据空气温度调用 UTCI 服装模型；AutoClo=false 时采用 CloValue。
-4. **参考环境**：EqT 强烈依赖 RefMetRate。比较不同活动水平的舒适度时，建议保持 RefMetRate 一致（如 UTCI 默认 135 W/m²）。
-5. **年龄修正**：仅当 Age > 65 岁时才应用 AgeAttenuation，模拟老年人体温调节响应下降。
-6. **海拔修正**：Pressure 输入用于大气压修正，影响对流与蒸发；高海拔场景建议输入实际大气压。
-7. **瞬态模拟时长**：瞬态模拟时长（TransientDuration）影响等效温度对初始条件的记忆效应。较短的模拟时长（如 10 分钟）可能保留更多初始中性状态的惯性，较长的模拟时长（如 60 分钟）使结果更接近稳态。在极端环境条件下建议适当延长模拟时长。
-
----
-
-## 8. 参考文献
+## 13. 参考文献
 
 1. Fiala, D. (1998). *Dynamic Simulation of Human Heat Transfer and Thermal Comfort*. PhD Thesis, De Montfort University.
-2. Fiala, D., Lomas, K. J., & Stohrer, M. (2001). Computer prediction of human thermoregulatory and temperature responses to a wide range of environmental conditions. *International Journal of Biometeorology*, 45(3), 143-159.
-3. Fiala, D., et al. (2012). Physiologically equivalent temperature. *International Journal of Biometeorology*, 56, 419-431.
-4. Fiala, D., Lomas, K. J., & Stohrer, M. (2003). First principles modelling of thermal sensation responses in steady and transient conditions. *International Journal of Biometeorology*, 47(4), 179-191.
-5. Havenith, G., et al. (2012). The UTCI-clothing model. *International Journal of Biometeorology*, 56, 461-470.
-6. Broede, P., et al. (2012). The Universal Thermal Climate Index UTCI in operational use. *International Journal of Biometeorology*, 56, 475-482.
-7. Hoppe, P. (1999). The physiological equivalent temperature — a universal index for the biometeorological assessment of the thermal environment. *International Journal of Biometeorology*, 43, 71-75.
-8. Gagge, A. P., Stolwijk, J. A. J., & Hardy, J. D. (1971). Comfort and thermal sensations and associated physiological responses at various ambient temperatures. *Environmental Research*, 1(1), 1-20.
-9. ISO 8996 (2004). *Ergonomics of the thermal environment — Determination of metabolic rate*. International Organization for Standardization, Geneva.
-10. Goff, J. A., & Gratch, S. (1946). Low-pressure properties of water from -160 to 212 °F. *Transactions of the American Society of Heating and Ventilating Engineers*, 52, 95-122.
+2. Fiala, D., Lomas, K.J., Stohrer, M. (1999). A computer model of human thermoregulation for a wide range of environmental conditions: the passive system. *Journal of Applied Physiology*, 87, 1957–1972.
+3. Fiala, D., Lomas, K.J., Stohrer, M. (2001). Computer prediction of human thermoregulatory and temperature responses to a wide range of environmental conditions. *International Journal of Biometeorology*, 45, 143–159.
+4. Fiala, D., Havenith, G., Bröde, P., Kampmann, B., Jendritzky, G. (2012). UTCI-Fiala multi-node model of human heat transfer and temperature regulation. *International Journal of Biometeorology*, 56, 429–441.
+5. Havenith, G., Fiala, D., Błażejczyk, K., Richards, M., Bröde, P., Holmér, I., Rintamäki, H., Benshabat, Y., Jendritzky, G. (2012). The UTCI-Clothing model. *International Journal of Biometeorology*, 56, 461–470.
+6. Bröde, P., Fiala, D., Błażejczyk, K., Holmér, I., Jendritzky, G., Kampmann, B., Tinz, B., Havenith, G. (2012). Deriving the operational procedure for the Universal Thermal Climate Index (UTCI). *International Journal of Biometeorology*, 56, 481–494.
+7. Psikuta, A., Fiala, D., Laschewski, G., Jendritzky, G., Richards, M., Błażejczyk, K., Mekjavič, I., Rintamäki, H., de Dear, R., Havenith, G. (2012). Validation of the Fiala multi-node thermophysiological model for UTCI application. *International Journal of Biometeorology*, 56, 443–460.
+8. Fiala, D., Lomas, K.J., Stohrer, M. (2003). First principles modelling of thermal sensation responses in steady-state and transient conditions. *ASHRAE Transactions*, 109(1), 179–186.
+9. Pennes, H.H. (1948). Analysis of tissue and arterial blood temperatures in the resting human forearm. *Journal of Applied Physiology*, 1, 93–122.
+10. Wang, X.-L. (1990). Convective heat losses from segments of the human body. *Climate and Buildings*, 3, 8–14.
+11. Stolwijk, J.A.J. (1971). *A mathematical model of physiological temperature regulation in man*. NASA CR-1855.
+12. Jones, B.W., Ogawa, Y. (1992). Transient interaction between the human and the thermal environment. *ASHRAE Transactions*, 98, 189–196.

@@ -56,7 +56,10 @@ namespace SoilThermophysics.Core
                                      SoilMoistureConfig moistConfig = null)
         {
             _soilConfig = soilConfig ?? throw new ArgumentNullException(nameof(soilConfig));
-            _soilConfig.ApplyPreset();
+            // NOTE: do NOT call ApplyPreset() here. The configuration is already
+            // resolved by the caller (Soil Thermal Settings applies the preset and
+            // then the explicit user albedo/emissivity/heat capacity); re-applying it
+            // would silently overwrite those user inputs.
             _surfConfig = surfConfig ?? new SoilSurfaceConfig();
             _moistConfig = moistConfig ?? new SoilMoistureConfig();
             TimeConstantTau = 86400.0;
@@ -77,6 +80,11 @@ namespace SoilThermophysics.Core
                          double windSpeedOverride = -1, double airTempOverride = -999,
                          double rhOverride = -1)
         {
+            if (weather == null)
+                throw new ArgumentNullException(nameof(weather));
+            if (timeStepHours <= 0.0 || double.IsNaN(timeStepHours) || double.IsInfinity(timeStepHours))
+                throw new ArgumentOutOfRangeException(nameof(timeStepHours), "Time step must be a finite positive duration.");
+
             // Apply air temperature and/or RH override if valid
             HourlyRecord effectiveWeather = weather;
             bool hasAirTempOverride = airTempOverride > -273.15;
@@ -147,6 +155,11 @@ namespace SoilThermophysics.Core
             double lambda = (2.501e6 - 2361.0 * effectiveWeather.DryBulbTemperature);
             double rhoAir = pa_kPa * 1000.0 / (287.05 * (effectiveWeather.DryBulbTemperature + 273.15));
 
+            // Accumulate the converged flux from each internal substep so public
+            // Last* values represent the full EPW interval average.
+            double sumRn = 0.0, sumH = 0.0, sumLE = 0.0, sumG = 0.0;
+            double sumBeta = 0.0, sumRa = 0.0, sumRsSoil = 0.0;
+
             for (int step = 0; step < SubStepsPerHour; step++)
             {
                 double t1_prev = T1;
@@ -165,7 +178,10 @@ namespace SoilThermophysics.Core
                     double dT1 = dt * (coeffFlux * g - coeffRestore * (t1_guess - t2_prev));
                     double t1_new = t1_prev + dT1;
 
-                    if (Math.Abs(t1_new - t1_guess) < 0.001)
+                    // Converge on the surface energy balance residual [W/m^2]
+                    // (equivalent to the temperature change of the top layer).
+                    double residualFlux = Math.Abs(t1_new - t1_guess) * rhoC * d1 / dt;
+                    if (residualFlux < Math.Max(_soilConfig.EnergyBalanceTolerance, 1e-6))
                     {
                         T1 = t1_new;
                         break;
@@ -174,9 +190,27 @@ namespace SoilThermophysics.Core
                     T1 = t1_guess;
                 }
 
+                // ComputeSurfaceFluxes leaves the converged flux values for this substep.
+                sumRn += LastNetRadiation;
+                sumH += LastSensibleHeat;
+                sumLE += LastLatentHeat;
+                sumG += LastGroundHeatFlux;
+                sumBeta += LastBeta;
+                sumRa += LastRa;
+                sumRsSoil += LastRsSoil;
+
                 double dT2 = dt * (coeffFlux2 * LastGroundHeatFlux + coeffDeep * (T1 - t2_prev));
                 T2 = t2_prev + dT2;
             }
+
+            double invSubSteps = 1.0 / SubStepsPerHour;
+            LastNetRadiation = sumRn * invSubSteps;
+            LastSensibleHeat = sumH * invSubSteps;
+            LastLatentHeat = sumLE * invSubSteps;
+            LastGroundHeatFlux = sumG * invSubSteps;
+            LastBeta = sumBeta * invSubSteps;
+            LastRa = sumRa * invSubSteps;
+            LastRsSoil = sumRsSoil * invSubSteps;
         }
 
         // =====================================================================
@@ -195,7 +229,7 @@ namespace SoilThermophysics.Core
                                                     double lambda, double rhoAir, double pa_kPa,
                                                     double windSpeedOverride = -1)
         {
-            double timeStepFactor = 1.0 / Math.Max(0.01, timeStepHours);
+            double timeStepFactor = 1.0 / timeStepHours;
             double tGroundK = tGround + 273.15;
 
             // Net shortwave
@@ -220,12 +254,15 @@ namespace SoilThermophysics.Core
             double leFlux = 0;
             double beta = 1.0;
             double rsSoil = 0;
+            double leRawPm = -1.0; // un-clipped LE from the Penman-Monteith solution
 
             switch (_soilConfig.LatentHeatMethod)
             {
                 case LatentHeatMethod.Simplified:
                     leFlux = ComputeLESimplified(tGround, weather, ra, rhoAir, psych);
-                    beta = _soilConfig.MoistureAvailability;
+                    // Use the configured moisture model (ISBA/Noilhan, Direct, Kondo-Saigusa
+                    // or PowerLaw) so that Soil Moisture Settings drives the Simplified method too.
+                    beta = ComputeBeta();
                     break;
 
                 case LatentHeatMethod.PenmanMonteith:
@@ -241,6 +278,7 @@ namespace SoilThermophysics.Core
                         var pmResult = ComputeLE_PenmanMonteith(tGround, weather, rNet, hFlux,
                                                                  ra, psych, lambda, rhoAir, pa_kPa, gFluxIter);
                         leFluxIter = pmResult.LE;
+                        leRawPm = pmResult.LE_Raw;
                         betaIter = pmResult.Beta;
                         rsIter = pmResult.Rs_Soil;
                         double gNew = rNet - hFlux - leFluxIter;
@@ -260,21 +298,19 @@ namespace SoilThermophysics.Core
             }
 
             // Store pre-clipped LE for energy redistribution
-            double leUnclipped = leFlux;
+            double leUnclipped = leRawPm >= 0 ? leRawPm : leFlux;
             leFlux = Math.Max(0.0, Math.Min(_soilConfig.MaxLatentHeatFlux, leFlux));
             double leExcess = leUnclipped - leFlux; // Energy cut by clipping (>=0 if clipped)
 
-            // FIX (P2): Redistribute clipped LE excess between G and H proportionally
-            // When LE hits MaxLatentHeatFlux limit, the excess energy is split:
-            //   60% to G (soil heat storage), 40% to H (sensible heat)
-            // This avoids dumping all excess into G, which would cause unrealistic T1 spikes.
+            // Redistribute the clipped LE excess between G and H: when LE reaches
+            // MaxLatentHeatFlux the excess energy is split 60% to G (soil heat
+            // storage) and 40% to H (sensible heat). Applies to every LE method, and
+            // G is derived from the residual so that Rn = H + LE + G is conserved.
             double gFlux;
-            if (leExcess > 1.0 && _soilConfig.LatentHeatMethod == LatentHeatMethod.PenmanMonteith)
+            if (leExcess > 1.0)
             {
-                double gExtra = leExcess * 0.6;
-                double hExtra = leExcess * 0.4;
-                gFlux = rNet - hFlux - leFlux + gExtra;
-                hFlux += hExtra; // Adjust H to absorb portion of excess
+                hFlux += leExcess * 0.4;
+                gFlux = rNet - hFlux - leFlux;
             }
             else
             {
@@ -308,7 +344,7 @@ namespace SoilThermophysics.Core
         private double ComputeLESimplified(double tGround, HourlyRecord weather,
                                             double ra, double rhoAir, double psych)
         {
-            double beta = _soilConfig.MoistureAvailability;
+            double beta = ComputeBeta();
             if (beta <= 0) return 0.0;
 
             double tAir = weather.DryBulbTemperature;
@@ -325,7 +361,7 @@ namespace SoilThermophysics.Core
         // Penman-Monteith single source
         // =====================================================================
 
-        private struct PM_Result { public double LE; public double Beta; public double Rs_Soil; }
+        private struct PM_Result { public double LE; public double LE_Raw; public double Beta; public double Rs_Soil; }
 
         private PM_Result ComputeLE_PenmanMonteith(double tGround, HourlyRecord weather,
                                                      double rNet, double hFlux,
@@ -356,9 +392,12 @@ namespace SoilThermophysics.Core
             double le = numerator / denominator;
 
             if (le < 0) le = 0;
-            le = Math.Max(0.0, Math.Min(_soilConfig.MaxLatentHeatFlux, le));
+            // Keep the G-coupled iteration bounded by the physical LE limit, but report
+            // the un-clipped value so the caller can redistribute the clipped excess.
+            double leRaw = le;
+            le = Math.Min(_soilConfig.MaxLatentHeatFlux, le);
 
-            return new PM_Result { LE = le, Beta = beta, Rs_Soil = rs };
+            return new PM_Result { LE = le, LE_Raw = leRaw, Beta = beta, Rs_Soil = rs };
         }
 
         // =====================================================================
@@ -370,11 +409,14 @@ namespace SoilThermophysics.Core
             if (_surfConfig.AerodynamicResistance > 0)
                 return ClipRa(_surfConfig.AerodynamicResistance);
 
-            double u = Math.Max(0.1, windSpeedOverride >= 0 ? windSpeedOverride : weather.WindSpeed);
+            double u10 = Math.Max(0.1, windSpeedOverride >= 0 ? windSpeedOverride : weather.WindSpeed);
             double z = _surfConfig.WindMeasurementHeight;
             double z0m = _surfConfig.MomentumRoughnessLength;
             double z0h = _surfConfig.ScalarRoughnessLength;
             double k = _surfConfig.KarmanConstant;
+            // EPW / override wind speed is referenced to 10 m; convert to the
+            // roughness-layer measurement height with a neutral log profile.
+            double u = Math.Max(0.1, WindSpeedAtHeight(u10, z, z0m));
 
             double ln_m = Math.Log(z / z0m);
             double ln_h = Math.Log(z / z0h);
@@ -386,13 +428,23 @@ namespace SoilThermophysics.Core
             return ClipRa(ra);
         }
 
+        /// <summary>
+        /// Neutral log-profile wind conversion from the 10 m reference height to z.
+        /// </summary>
+        private static double WindSpeedAtHeight(double u10, double z, double z0m)
+        {
+            if (z <= z0m * 1.5 || 10.0 <= z0m) return u10;
+            return u10 * Math.Log(z / z0m) / Math.Log(10.0 / z0m);
+        }
+
         private double ClipRa(double ra) => Math.Max(_surfConfig.MinAerodynamicResistance,
                                                       Math.Min(_surfConfig.MaxAerodynamicResistance, ra));
 
         private double ComputeRichardsonNumber(double tGround, HourlyRecord weather, double z, double windSpeedOverride = -1)
         {
             double dt = tGround - weather.DryBulbTemperature;
-            double u = Math.Max(0.1, windSpeedOverride >= 0 ? windSpeedOverride : weather.WindSpeed);
+            double u10 = Math.Max(0.1, windSpeedOverride >= 0 ? windSpeedOverride : weather.WindSpeed);
+            double u = Math.Max(0.1, WindSpeedAtHeight(u10, z, _surfConfig.MomentumRoughnessLength));
             double denom = u * u / z;
             if (Math.Abs(denom) < 1e-10) return 0;
             return 9.81 / (weather.DryBulbTemperature + 273.15) * dt / denom;
@@ -479,10 +531,13 @@ namespace SoilThermophysics.Core
             double a = aParams[idx];
             double b = bParams[idx];
 
-            // Piecewise sigmoid-like form: beta = 1 / [1 + exp(-b*(ratio - a))]
-            // scaled so that beta=1 at saturation and beta->0 at dry conditions
+            // Sigmoid form normalised so that beta = 0 at ratio = 0 (dry) and
+            // beta = 1 at ratio = 1 (saturation).
             //beta 基于 Kondo &Saigusa(1994) 概念的 Beta 工程参数化，具体参数需根据实验数据校准
-            double beta = 1.0 / (1.0 + Math.Exp(-b * (ratio - a)));
+            double s0 = 1.0 / (1.0 + Math.Exp(b * a));
+            double s1 = 1.0 / (1.0 + Math.Exp(-b * (1.0 - a)));
+            double sr = 1.0 / (1.0 + Math.Exp(-b * (ratio - a)));
+            double beta = (sr - s0) / Math.Max(s1 - s0, 1e-9);
             return beta;
         }
 

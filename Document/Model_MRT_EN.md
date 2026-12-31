@@ -1,495 +1,152 @@
-# MRT (Mean Radiant Temperature) Module
+# MRT (Mean Radiant Temperature) Model
 
-This module calculates the Mean Radiant Temperature (MRT) for the human body in outdoor environments. It is based on backward ray-tracing building/vegetation occlusion analysis and supports both the SolarCal (ASHRAE 55) and RayMan calculation models. Full-sphere (4π) view factors are decomposed into **five components** (sky, ground, opaque obstacles, trees, translucent shades), and both longwave and diffuse radiation are computed per component, achieving physically correct radiative environment modeling.
-
-**4π Convention Physical Corrections (2026-08-18):**
-1. **Shortwave 0.5 double-count removed**: the diffuse and ground-reflected terms no longer carry a ½ factor — the five-component view factors are full-sphere (4π) normalized (open sky $F_{\text{SVF}} = 0.5$, components sum to 1), so the hemisphere share of the human body is already embedded in them. ASHRAE 55 App C writes 0.5·f_svv because its f_svv is hemisphere-normalized (open sky = 1); the two conventions are equivalent via $F_{\text{SVF}}(4\pi) = f_{\text{svv}}/2$. The legacy extra ½ halved diffuse + reflected absorption under the 4π convention (≈10 K underestimate at open-site clear-sky noon).
-2. **RayMan branch restructured**: shortwave enters the quartic synthesis exactly once — no nested view-factor multiplication (legacy $I_{\text{DH,eff}}$ already contained $F_{\text{SVF}}$ and was multiplied by it again, effectively $F_{\text{SVF}}^2$), tree/translucent diffuse weighted by their own TVF/TRVF (previously mis-slotted into the sky bucket), and the whole shortwave block is now gated by `IncludeShortwave` (the legacy RayMan branch ignored this switch).
-3. **Sky effective temperature now blackbody-based**: $T_{\text{sky}} = (I_{\text{IR}}/\sigma)^{0.25}$ — no division by $\varepsilon_{\text{sky}}$ (EPW horizontal infrared is the measured downwelling irradiance; the emissivity effect is already contained in the measurement). The legacy inversion re-emitted with body emissivity, inflating sky longwave by $\varepsilon/\varepsilon_{\text{sky}} \approx 1.1$–$1.27$.
-4. **Longwave linearization coefficient $c_{\text{lw}}$ defaults to 1.0** (first-order exact value of the $T^4$ expansion; the legacy 0.5 halved all longwave departures); SimulationConfigs and MRTsettings component defaults synchronized.
-5. **Numerical hardening & performance**: DNI/DHI/GHI entry sanitation, IR missing-value clear-sky fallback, sky temperature clamped to [200, 340] K, output clamped to [−60, 90] °C; canopy characteristic thickness computed once outside the 8760 h loop (new optional `canopyThicknessOverride` parameter); SPA-failure fallback branch output realignment.
-
-**Previous Enhancement (2026-06-16):**
-1. **Five-component view factor decomposition**: SVF / GVF / OVF_opaque / TVF / TRVF are mutually exclusive and satisfy conservation; overlapping directions are classified by priority Opaque > TreeDetail > TranslucentShade.
-2. **Five-component longwave decomposition**: sky, ground, opaque obstacles, tree canopy, and translucent shade each contribute an independent longwave term with its own surface temperature.
-3. **Surface temperatures moved to the ObsSet component**: the Tsur input has been removed from the MRT component; opaque surface temperature (T_opaque), tree canopy temperature (T_tree), and translucent surface temperature (T_trans) are provided via the ObsSet component as a single value or an 8760-hourly series, falling back to air temperature when omitted.
-4. **MRT component I/O reorganized**: 8 inputs and 17 outputs (9 MRT-related, 5 view factors, 2 exposure factors, 1 other), with each of the five longwave component contributions output individually.
-
-**Previous Enhancement (2026-06-15):** Corrected DNI physics — when a ray intersects multiple non-opaque obstacle types, the DNI contribution is the **product** of individual contributions from each (or multiple same-type) obstacle, rather than considering only the nearest occlusion from the sun direction. Added `CalculateRayDNITransmission` core method, replacing the legacy `ClassifyRayHit` single-obstacle classification logic. ObsSet input is **no longer backward-compatible**, only accepts ObstacleSet encapsulated data.
-
-**Previous Enhancement (2026-06-14):** Introduces fine-grained Direct Normal Irradiance (DNI) exposure factor calculation, supporting differentiated transmission through three obstacle types: opaque objects (full block), trees (Beer-Lambert canopy transmission), and translucent sunshades (fixed transmittance).
+> NeosEnviSim v1.9.7.7 · Model documentation · This document reflects the current code base only
+> Core implementation: `Core/ThermalComfortCore/MRTmodel.cs`, `Core/ThermalComfortCore/HumanExposureModel.cs`, `Core/CommonCore/SPA.cs`, `Core/CommonCore/SolarGeometry.cs`, `Components/ThermalComfort/MeasureMrt.cs`
 
 ---
 
-## 1. MRT Physical Model (MRTmodel.cs)
+## 1. Overview
 
-### 1.1 SolarCal Model (ASHRAE 55)
+The Mean Radiant Temperature (MRT) is defined as the uniform surface temperature of an imaginary black enclosure in which the radiant heat exchange between the human body and the surrounding surfaces equals that in the actual non-uniform environment (ISO 7726:1998). Targeting **outdoor microclimates**, the module computes MRT at arbitrary receptor points under hourly weather forcing, accounting for shading by buildings, vegetation and translucent shading devices. Two complementary models are provided:
 
-Based on the SolarCal model from ASHRAE Standard 55, combining the shortwave solar radiation increment with a **five-component longwave radiation decomposition**.
+- **SolarCal model**: the engineering model recommended by ASHRAE Standard 55-2017, linearly superimposing the short-wave solar gain on a linearized long-wave departure (Arens et al. 2015).
+- **RayMan model**: exact fourth-power (Stefan–Boltzmann) synthesis of long-wave radiation over full-sphere (4π) view factors, with physically meaningful normalised linearized components for diagnostics (Matzarakis et al. 2010).
 
-**Shortwave Radiation Increment:**
+In addition, the module provides **globe-thermometer MRT conversion** per ISO 7726:1998, converting measured globe temperature, air temperature and air velocity into MRT.
 
-The solar radiation flux received by the human body consists of direct radiation, diffuse radiation, and ground-reflected radiation:
+Data chain: EPW hourly weather → NREL SPA solar position → one-off 4π view-factor ray tracing per receptor → hourly MRT (with short/long-wave decomposition).
 
-$$I_{\text{body}} = f_{\text{DNI}} \cdot f_p(\gamma) \cdot I_{\text{DN}} + f \cdot I_{\text{DH,eff}} + f \cdot F_{\text{GVF}} \cdot \rho_g \cdot I_{\text{GH}}$$
+## 2. View-factor framework (4π five-component decomposition)
 
-> **4π Convention Correction (2026-08-18):** The legacy formula carried a ½ factor on both the diffuse and ground-reflected terms, which conflicts with the 4π view-factor convention — the five-component view factors are **full-sphere normalized** (open sky $F_{\text{SVF}} = 0.5$, conservation sum = 1), so the geometric hemisphere share of the human body is **already embedded in $F_{\text{SVF}}$**; multiplying by ½ again double-counts it. In ASHRAE 55 App C, $\frac{1}{2} f \cdot f_{\text{svv}}$ uses a **hemisphere-normalized** $f_{\text{svv}}$ (open sky = 1); with $F_{\text{SVF}}(4\pi) = f_{\text{svv}}/2$ the two conventions are equivalent.
+### 2.1 Definition and conservation
 
-**Effective diffuse irradiance (five-component decomposition):**
+Directions around each receptor are sampled uniformly over the full sphere (4π) and partitioned into five **mutually exclusive** components:
 
-$$I_{\text{DH,eff}} = I_{\text{DH}} \cdot \left( F_{\text{SVF}} + F_{\text{TVF}} \cdot e^{-k_c \cdot \text{LAD} \cdot l} + F_{\text{TRVF}} \cdot \tau \right)$$
-
-Where:
-- $F_{\text{SVF}}$: Sky view factor (fraction of directions with visible sky)
-- $F_{\text{TVF}}$: Tree view factor (fraction of directions blocked by tree detail meshes)
-- $F_{\text{TRVF}}$: Translucent view factor (fraction of directions blocked by translucent shade meshes)
-- $k_c$: Canopy extinction coefficient
-- $\text{LAD}$: Leaf area density [m²/m³]
-- $l$: Characteristic canopy thickness [m], taken as the Z-extent of the combined bounding box of all simplified canopy meshes
-- $\tau$: Shortwave transmittance of translucent materials
-
-That is: diffuse radiation from sky directions arrives in full; diffuse from tree directions is attenuated by the Beer-Lambert law; diffuse from translucent directions is attenuated by the transmittance $\tau$; opaque obstacle directions ($F_{\text{OVF,opaque}}$) contribute no diffuse radiation.
-
-Additional symbols:
-- $f_{\text{DNI}}$: **Effective DNI exposure factor** (0–1), combining exposure and transmission effects (see Section 2.1)
-- $f_p(\gamma)$: Solar projection coefficient (see equation below)
-- $I_{\text{DN}}$: Direct normal irradiance [W/m²]
-- $I_{\text{DH}}$: Horizontal diffuse irradiance [W/m²]
-- $I_{\text{GH}}$: Horizontal global irradiance [W/m²]
-- $f$: Posture efficiency factor (standing $f=0.725$, sitting $f=0.696$)
-- $F_{\text{GVF}}$: Ground view factor
-- $\rho_g$: Ground reflectance
-
-> **Note (2026-06-15):** The direct radiation term now uses the effective DNI exposure factor $f_{\text{DNI}}$ instead of the traditional binary exposure factor $f_{\text{exp}}$. $f_{\text{DNI}}$ considers the differentiated transmission effects of obstacle types (opaque / tree / translucent sunshade) on direct radiation, and when a ray passes through multiple non-opaque obstacles, individual transmittances **multiply** (physical correction). When the ObsSet component is not connected (no obstacles), $f_{\text{DNI}} = 1.0$ (full direct).
-
-MRT increment due to shortwave radiation:
-
-$$\Delta T_{\text{sw}} = \frac{I_{\text{body}} \cdot (\alpha / \varepsilon)}{f \cdot h_r}$$
-
-Where $\alpha$ is the human body shortwave absorptivity, $\varepsilon$ is the human body longwave emissivity, and $h_r$ is the radiative heat transfer coefficient [W/(m²·K)].
-
-**Five-Component Longwave Radiation Decomposition (2026-06-16):**
-
-The MRT increment due to longwave radiation is computed separately for each of the five environmental surface categories and summed linearly:
-
-$$\Delta T_{\text{lw}} = c_{\text{lw}} \cdot \left[ F_{\text{SVF}} (T_{\text{sky}} - T_{\text{ref}}) + F_{\text{GVF}} (T_g - T_{\text{ref}}) + F_{\text{OVF,opaque}} (T_{\text{opaque}} - T_{\text{ref}}) + F_{\text{TVF}} (T_{\text{canopy}} - T_{\text{ref}}) + F_{\text{TRVF}} (T_{\text{trans}} - T_{\text{ref}}) \right]$$
-
-Where:
-- $c_{\text{lw}}$: Longwave linearization coefficient (default **1.0**). A first-order expansion of $T_{\text{MRT}}^4 = \sum_i F_i T_i^4$ about the reference temperature $T_a$ yields exactly 1.0; the legacy default 0.5 halved all longwave departures (compressing the cold-sky term, biasing night-time MRT warm). Setting 0.5 exactly reproduces legacy results (LwCoeff input of MRTsettings)
-- $T_{\text{ref}}$: Reference temperature, equal to the air temperature $T_a$ [°C]
-
-View factors, surface temperatures, and their data sources for each component:
-
-| Component | View Factor | Surface Temp. | Temperature Source | Fallback |
-|:---:|:---:|:---:|:---|:---:|
-| Sky | $F_{\text{SVF}}$ | $T_{\text{sky}}$ | Derived from horizontal infrared $I_{\text{IR}}$ and sky emissivity $\varepsilon_{\text{sky}}$ (see below) | — |
-| Ground | $F_{\text{GVF}}$ | $T_g$ | Tg input of the MRT component (4 input modes) | $T_a$ |
-| Opaque obstacle | $F_{\text{OVF,opaque}}$ | $T_{\text{opaque}}$ | T_opaque input of the ObsSet component (single value or 8760 hourly) | $T_a$ |
-| Tree canopy | $F_{\text{TVF}}$ | $T_{\text{canopy}}$ | T_tree input of the ObsSet component (single value or 8760 hourly) | $T_a$ |
-| Translucent shade | $F_{\text{TRVF}}$ | $T_{\text{trans}}$ | T_trans input of the ObsSet component (single value or 8760 hourly) | $T_a$ |
-
-Each component contribution is output individually by the MRT component (dTlw_sky / dTlw_grd / dTlw_opq / dTlw_tree / dTlw_trans); the total increment $\Delta T_{\text{lw}}$ is their sum (see Section 3.2).
-
-**Five-Component View Factor Decomposition:**
-
-The full-sphere (4π) view factors are decomposed into five mutually exclusive components:
-
-| Component | Symbol | Description |
+| Component | Symbol | Meaning |
 |:---:|:---:|:---|
-| Sky View Factor | $F_{\text{SVF}}$ | Visible sky (Z > 0, no obstruction) |
-| Ground View Factor | $F_{\text{GVF}}$ | Visible ground (Z < 0, no obstruction) |
-| Opaque Obstacle View Factor | $F_{\text{OVF,opaque}}$ | Blocked by opaque objects only |
-| Tree View Factor | $F_{\text{TVF}}$ | Blocked by tree detail meshes |
-| Translucent View Factor | $F_{\text{TRVF}}$ | Blocked by translucent shade meshes |
+| Sky view factor | $F_{\mathrm{sky}}$ (SVF) | Directions seeing the sky ($z>0$, unobstructed) |
+| Ground view factor | $F_{\mathrm{grd}}$ (GVF) | Directions seeing the ground ($z<0$) |
+| Opaque-obstacle view factor | $F_{\mathrm{opq}}$ (OVF) | Directions blocked by opaque objects (buildings etc.) |
+| Tree view factor | $F_{\mathrm{tree}}$ (TVF) | Directions blocked by tree-detail meshes |
+| Translucent view factor | $F_{\mathrm{trans}}$ (TRVF) | Directions blocked by translucent shading meshes |
 
-**Conservation:**
+Conservation:
 
-$$F_{\text{SVF}} + F_{\text{GVF}} + F_{\text{OVF,opaque}} + F_{\text{TVF}} + F_{\text{TRVF}} = 1.0$$
+$$F_{\mathrm{sky}} + F_{\mathrm{grd}} + F_{\mathrm{opq}} + F_{\mathrm{tree}} + F_{\mathrm{trans}} = 1$$
 
-**Overlap Resolution Priority:** Opaque > TreeDetail > TranslucentShade. When a direction is blocked by multiple obstacle types, it is assigned to the highest-priority category.
+Under open sky $F_{\mathrm{sky}} = 0.5$ (full-sphere normalisation); the body's geometric share of the upper hemisphere is **already embedded in this convention**, hence **no additional 0.5 factor** is applied to diffuse and ground-reflected terms. (The $\tfrac12 f f_{\mathrm{svv}}$ of ASHRAE 55 App C uses the hemisphere-normalised $f_{\mathrm{svv}}$ (open = 1), with $F_{\mathrm{sky}}(4\pi) = f_{\mathrm{svv}}/2$; the two conventions are equivalent.)
 
-> **Note:** The OVF is now **OPAQUE-ONLY** (previously included all obstacle types). TVF and TRVF represent the fractions of the full sphere blocked by tree detail meshes and translucent shade meshes, respectively.
+### 2.2 Sampling and classification
 
-**Final MRT:**
+- **Sampling**: equal-area uniform sampling over the sphere (`GenerateSphereDirections`); every direction is ray-tested. Horizon directions are assigned to the sky for $z \geq 0$ and to the ground otherwise — **no horizon dead zone** — so the five components sum to exactly one.
+- **Classification priority**: opaque > tree detail > translucent. A direction hit by multiple obstacle classes is assigned to the highest-priority class; the DNI transmittance multiplies over classes (§3.2).
+- **Canopy path length**: each canopy mesh is intersected independently and the in-canopy path is accumulated from entry/exit intersections along the ray; when the ray origin lies inside a canopy the path starts at the origin, preventing inter-tree air gaps from being miscounted.
 
-$$T_{\text{MRT}} = T_a + \Delta T_{\text{sw}} + \Delta T_{\text{lw}}$$
+## 3. Short-wave radiation model
 
-**Solar Projection Coefficient:**
+### 3.1 Body short-wave irradiance
 
-$$f_p(\gamma) = 0.308 \cdot \cos\gamma \cdot \left(0.998 - \frac{\gamma^2}{50000}\right), \quad \gamma \in [0°, 90°]$$
+The short-wave irradiance received by the body consists of direct, diffuse and ground-reflected parts (shared by both models):
 
-Where $\gamma$ is the solar altitude angle [°].
+$$E_{\mathrm{sw}} = \underbrace{f_{\mathrm{DNI}} \cdot f_p(\gamma) \cdot I_{\mathrm{DN}}}_{\text{direct}} + \underbrace{I_{\mathrm{DH}}\left( F_{\mathrm{sky}} + F_{\mathrm{tree}} \tau_t + F_{\mathrm{trans}} \tau \right)}_{\text{diffuse}} + \underbrace{F_{\mathrm{grd}} \rho_g I_{\mathrm{GH}}}_{\text{ground-reflected}}$$
 
-**Sky Effective Temperature (2026-08-18 blackbody correction):**
+where $\tau_t = \exp(-k_c \cdot \mathrm{LAD} \cdot l)$ is the Beer–Lambert canopy transmittance, $k_c$ the extinction coefficient (default 0.5), $\mathrm{LAD}$ the leaf area density [m²/m³], $l$ the characteristic canopy thickness [m], and $\tau$ the translucent material transmittance. Opaque directions contribute no diffuse radiation.
 
-$$T_{\text{sky}} = \left( \frac{I_{\text{IR}}}{\sigma} \right)^{0.25} - 273.15$$
+**Solar projection factor** (standing body, solar altitude $\gamma$):
 
-Where $I_{\text{IR}}$ is the EPW horizontal infrared radiation intensity [W/m²] — it is itself the **measured hemispheric downwelling longwave irradiance** (equivalent-blackbody convention; the sky emissivity effect is already contained in the measurement), so the inversion **no longer divides by** $\varepsilon_{\text{sky}}$. The legacy path first inverted $(I_{\text{IR}}/\varepsilon_{\text{sky}}\sigma)^{0.25}$ and then re-emitted with the body emissivity $\varepsilon$, inflating the sky longwave by $\varepsilon/\varepsilon_{\text{sky}} \approx 1.1$–$1.27$ (on clear nights the SolarCal sky term can even flip sign, e.g. −3.9 K computed as +2.8 K).
+$$f_p(\gamma) = 0.308 \cos\gamma \left( 0.998 - \frac{\gamma^2}{50000} \right), \quad \gamma \in [0^\circ, 90^\circ]$$
 
-Numerical handling: missing/invalid $I_{\text{IR}}$ (NaN/Inf/≤0) falls back to a clear-sky estimate $\sigma(T_a - 15\,\text{K})^4$; the result is clamped to [200, 340] K.
+### 3.2 DNI exposure factor
 
-> **SkyEps parameter status:** The SkyEps input of MRTsettings is retained for interface compatibility (the dew-point auto-estimation logic still runs in OutdoorMRT and is stored in the config), but as of 2026-08-18 it **no longer participates** in the sky temperature inversion — diagnostic only, recommended for removal in a future version.
+Direct normal irradiance is transmitted class by class along the solar ray:
 
-### 1.2 RayMan Model
+$$f_{\mathrm{DNI}} = \prod_{\text{hits } i} \tau_i, \quad \tau_i = \begin{cases} 0 & \text{opaque (incl. PV arrays)} \\ \exp(-k_c \cdot \mathrm{LAD} \cdot l_i) & \text{tree canopy} \\ \tau & \text{translucent} \end{cases}$$
 
-Based on the RayMan model by Matzarakis et al., employing a complete radiation balance method (quartic form).
+Transmittances multiply over serial hits; without an ObstacleSet input $f_{\mathrm{DNI}} = 1$.
 
-**Longwave radiation uses the same five-component decomposition** as SolarCal, sharing the same set of decomposed view factors:
+## 4. SolarCal model (ASHRAE 55)
 
-$$T_{\text{MRT}} = (\text{mrtK}_4)^{0.25} - 273.15$$
+Short-wave MRT increment (equivalent form of Arens et al. 2015, Eq. 6–7; the posture efficiency factor $f$ cancels between ERF and $\Delta T$ and therefore does not affect the numerical result):
 
-Where:
+$$\Delta T_{\mathrm{sw}} = \frac{E_{\mathrm{sw}} \cdot (\alpha/\varepsilon)}{f \cdot h_r}$$
 
-$$\text{mrtK}_4 = \frac{1}{\sigma} \left( I_{\text{IR}} \cdot F_{\text{SVF}} + L_g \cdot F_{\text{GVF}} + L_{\text{obs}} \cdot F_{\text{OVF,opaque}} + L_{\text{tree}} \cdot F_{\text{TVF}} + L_{\text{trans}} \cdot F_{\text{TRVF}} \right) + \frac{\alpha}{\varepsilon \cdot \sigma} \left( I_{\text{DH,eff}} + \rho_g \cdot I_{\text{GH}} \cdot F_{\text{GVF}} + f_{\text{DNI}} \cdot f_p(\gamma) \cdot I_{\text{DN}} \right)$$
+with body short-wave absorptivity $\alpha$ (default 0.7), long-wave emissivity $\varepsilon$ (default 0.95), radiative heat transfer coefficient $h_r$ [W/(m²·K)], and posture efficiency $f$ (0.725 standing / 0.696 seated).
 
-> **4π Convention Correction (2026-08-18):** The three shortwave terms enter the quartic synthesis **exactly once** — no nested view-factor multiplication (the legacy code multiplied $I_{\text{DH,eff}}$, which already contains $F_{\text{SVF}}$, by $F_{\text{SVF}}$ again, effectively $F_{\text{SVF}}^2$ = 0.25 for open sky where 0.5 is correct), tree/translucent diffuse weighted by their own $F_{\text{TVF}}/F_{\text{TRVF}}$ (previously mis-slotted into the sky bucket), and no ½ factor (the hemisphere share is already inside the 4π view factors). The sky longwave slot uses the measured $I_{\text{IR}}$ directly (no $\varepsilon_{\text{sky}}$ inversion, no re-emission with body emissivity $\varepsilon$). The shortwave block is gated by `IncludeShortwave` (the legacy RayMan branch ignored this switch, gating only the direct term on $I_{\text{DN}} > 0$).
+The long-wave increment is linearly superimposed over the five surface classes (first-order expansion of $T^4$ about $T_a$, linearization coefficient $c_{\mathrm{lw}} = 1$):
 
-Longwave radiation in each direction (all temperatures in Kelvin; the sky slot uses the measured $I_{\text{IR}}$ directly — there is no separate $L_{\text{sky}}$ term):
+$$\Delta T_{\mathrm{lw}} = c_{\mathrm{lw}} \sum_{i} F_i \left( T_i - T_a \right), \quad i \in \{\mathrm{sky}, \mathrm{grd}, \mathrm{opq}, \mathrm{tree}, \mathrm{trans}\}$$
 
-$$L_g = \varepsilon_g \cdot \sigma \cdot T_{g,\text{K}}^4$$
+Final result:
 
-$$L_{\text{obs}} = \varepsilon_{\text{obs}} \cdot \sigma \cdot T_{\text{opaque,K}}^4$$
+$$T_{\mathrm{MRT}} = T_a + \Delta T_{\mathrm{sw}} + \Delta T_{\mathrm{lw}}$$
 
-$$L_{\text{tree}} = \varepsilon_{\text{obs}} \cdot \sigma \cdot T_{\text{canopy,K}}^4$$
+## 5. RayMan model
 
-$$L_{\text{trans}} = \varepsilon_{\text{obs}} \cdot \sigma \cdot T_{\text{trans,K}}^4$$
+Long-wave radiation is synthesised **exactly in fourth powers** (Stefan–Boltzmann):
 
-Where:
-- $I_{\text{IR}}$: EPW horizontal infrared radiation [W/m²] (measured downwelling longwave irradiance), used directly as the sky-slot longwave input; missing/invalid values fall back to a clear-sky estimate $\sigma(T_a - 15\,\text{K})^4$
-- $\varepsilon_g$: Ground longwave emissivity (EpsGrd in MRT Settings, default 0.95)
-- $\varepsilon_{\text{obs}}$: Obstacle longwave emissivity (EpsObs in MRT Settings, default 0.95); **shared by all three obstacle surface categories: opaque objects, tree canopy, and translucent shade**
-- $T_{\text{opaque,K}}$, $T_{\text{canopy,K}}$, $T_{\text{trans,K}}$: Surface temperatures [K] of the three obstacle categories, sourced the same way as in SolarCal (via the ObsSet component; fallback to $T_a$ when not provided)
-- $I_{\text{DH,eff}}$: Effective diffuse irradiance from the five-component decomposition (same formula as SolarCal, see Section 1.1)
-- The ground-reflected shortwave term $\rho_g I_{\text{GH}}$ is applied to the ground direction only ($F_{\text{GVF}}$)
+$$T_{\mathrm{MRT}}^4 = \sum_i F_i T_{\mathrm{eff},i}^4 + \frac{\alpha}{\varepsilon} \frac{E_{\mathrm{sw}}}{\sigma}$$
 
-Direct solar radiation term (as of 2026-08-18 gated by `IncludeShortwave` together with the other shortwave terms; $I_{\text{DN}}$ is sanitized at entry and is naturally 0 at night / when missing):
+with per-component **equivalent blackbody temperatures** $T_{\mathrm{eff},i}$:
 
-$$I_{\text{direct}} = f_{\text{DNI}} \cdot f_p(\gamma) \cdot I_{\text{DN}}$$
+- Sky: inverted from the measured downwelling long-wave irradiance, $T_{\mathrm{sky}} = (I_{\mathrm{IR}}/\sigma)^{0.25}$ (the EPW horizontal infrared is a measured quantity whose emissivity effect is already embedded — it is **not divided by a sky emissivity**), clamped to [200, 340] K; missing values fall back to a clear-sky estimate $T_a - 15$ K.
+- Surfaces (ground/opaque/tree/translucent): $\varepsilon \sigma T^4 = \sigma T_{\mathrm{eff}}^4 \Rightarrow T_{\mathrm{eff}} = \varepsilon^{1/4} (T + 273.15)$.
 
-> **Note (2026-06-15):** The direct radiation term now uses $f_{\text{DNI}}$ instead of $f_{\text{exp}}$. $f_{\text{DNI}}$ is obtained through the fine-grained calculation in ObstacleSet and HumanExposureModel, with individual transmittances multiplying when a ray passes through multiple non-opaque obstacles (see Section 2.1).
+For physically meaningful component diagnostics, the linearized departures $dT_i = F_i(T_{\mathrm{eff},i} - T_a)$ are rescaled by a factor $s$ so that their sum exactly equals the longwave-only fourth-power solution:
 
-### 1.3 Unified Entry Point
+$$s = \frac{\left( \sum_i F_i T_{\mathrm{eff},i}^4 \right)^{1/4} - 273.15 - T_a}{\sum_i F_i (T_{\mathrm{eff},i} - T_a)}, \qquad \Delta T_{\mathrm{lw},i} = s \cdot F_i (T_{\mathrm{eff},i} - T_a)$$
 
-The `CalculateMRT()` method automatically selects one of the above two models based on the `useRayMan` parameter. All three public methods (`CalculateMRT` / `CalculateMRT_SolarCal` / `CalculateMRT_RayMan`) gained an optional trailing parameter `canopyThicknessOverride = double.NaN`: when not NaN, the caller-supplied precomputed canopy thickness is used directly (performance optimization, see Section 1.4); when NaN, the legacy per-call computation applies (backward compatible, zero interface change).
+The short-wave component is the residual $\Delta T_{\mathrm{sw}} = T_{\mathrm{MRT}} - T_a - \Delta T_{\mathrm{lw}}$, containing only the short-wave nonlinearity and any total-MRT clamp correction — night-time long-wave nonlinearity is no longer aliased into it.
 
-### 1.4 Numerical Hardening and Robustness (2026-08-18)
+## 6. Globe-thermometer MRT conversion (ISO 7726:1998)
 
-| Defense Layer | Measure | Description |
-|:---:|:---|:---|
-| Entry sanitation | `CleanIrradiance()` | NaN/Inf/negative DNI/DHI/GHI → 0 (guards against EPW 9999 missing values and radiation-file parse failures) |
-| Missing fallback | `ResolveDownwellingIR()` | Missing/invalid horizontal infrared → clear-sky estimate $\sigma(T_a - 15\,\text{K})^4$ |
-| Computation | View-factor conservation | Five components normalized directly from Fibonacci direction counts, $\sum F_i = 1$ |
-| Output clamping | `ClampMRT()` | $T_{\text{sky}}$ clamped to [200, 340] K; MRT clamped to [−60, 90] °C; NaN/Inf → 15 °C |
+The equilibrium temperature of a black globe is governed by both radiative and convective exchange. MRT is inverted from globe temperature $T_g$, air temperature $T_a$ and air velocity $v$:
 
-**Performance (2026-08-18):** The canopy characteristic thickness $l$ (Z-extent of the merged bounding box of all simplified canopy meshes) is a geometric invariant; it is computed **once** by the OutdoorMRT component outside the 8760 h × N-point loop and passed in via `canopyThicknessOverride`. The legacy code recomputed the bounding box every hour for every point — 876,000 redundant computations for 100 points over a full year.
+$$T_{\mathrm{MRT}}^4 = (T_g + 273.15)^4 + \frac{h_{\mathrm{cg}}}{\varepsilon_g \sigma} (T_g - T_a)$$
 
----
+with the convective coefficient $h_{\mathrm{cg}}$ [W/(m²·K)] selected by the wind-speed threshold $v_{\mathrm{th}}$ (default 0.3 m/s):
 
-## 2. Human Exposure Factor and View Factor Model (HumanExposureModel.cs)
+$$h_{\mathrm{cg}} = \begin{cases} 1.4 \left( \dfrac{|T_g - T_a|}{D} \right)^{0.25} & v < v_{\mathrm{th}} \quad \text{(natural convection, B.3)} \\[8pt] 6.3 \dfrac{v^{0.6}}{D^{0.4}} & v \geq v_{\mathrm{th}} \quad \text{(forced convection, B.4)} \end{cases}$$
 
-### 2.1 Solar Exposure Factor Calculation (Enhanced, 2026-06-15)
+$D$ is the globe diameter (standard 0.15 m) and $\varepsilon_g$ the globe emissivity (standard 0.95). A non-positive $T_{\mathrm{MRT}}^4$ (physically impossible) flags inputs beyond the empirical formula's valid range.
 
-Backward ray tracing is used to calculate the proportion of the human body directly illuminated by the sun. This module provides two types of exposure factors:
+## 7. Parameters
 
-- **$f_{\text{exp}}$ (Traditional exposure factor):** Binary judgment, only determines whether a sample point is shaded (0 or 1)
-- **$f_{\text{DNI}}$ (Effective DNI exposure factor):** Combines exposure and transmission effects, supporting differentiated treatment of three obstacle types, with multi-obstacle transmittances **multiplying**
-
-**Traditional Exposure Factor Algorithm:**
-
-1. Evenly distribute $N$ sampling points along the body height direction (default $N=3$, from ground level to full body height)
-2. For each sampling point, emit a ray along the solar direction
-3. Detect whether the ray intersects with the obstacle mesh
-4. Exposure factor = number of unoccluded sampling points / total number of sampling points
-
-$$f_{\text{exp}} = \frac{N_{\text{exposed}}}{N_{\text{total}}}$$
-
-**Effective DNI Exposure Factor $f_{\text{DNI}}$ (Enhanced, 2026-06-15):**
-
-For each height sample point, a ray is cast along the solar direction and the cumulative transmission through **all** non-opaque obstacles is computed:
-
-| Hit Type | DNI Contribution | Physical Meaning |
-|:---:|:---:|:---|
-| No occlusion | 1.0 | Full direct radiation |
-| Opaque object | 0.0 | Fully blocked; all Tree/Translucent behind it are in shadow |
-| Tree detail mesh | $\exp(-k \cdot \text{LAD} \cdot s)$ | Beer-Lambert canopy transmission (path length additive across canopies) |
-| Translucent sunshade | $\tau$ | Fixed transmittance (each intersected Translucent Mesh contributes independently, multiple hits multiply) |
-
-**Multi-Obstacle DNI Transmission (2026-06-15 Physical Correction):**
-
-When a ray simultaneously passes through multiple (or multiple same-type) non-opaque obstacles, the total DNI transmission is the **product** of individual obstacle transmissions:
-
-$$T_{\text{total}} = T_{\text{tree}} \times T_{\text{translucent,1}} \times T_{\text{translucent,2}} \times \cdots$$
-
-Where:
-- $T_{\text{tree}} = \exp(-k \cdot \text{LAD} \cdot s_{\text{total}})$: Total transmission through all canopies (total path length $s_{\text{total}}$ is the sum of individual canopy path lengths)
-- $T_{\text{translucent},i} = \tau$: Transmittance of the $i$-th translucent sunshade mesh (each multiplied independently)
-
-**Example:** A ray passes through a tree canopy (transmittance 0.6), then through two translucent sunshades (transmittance 0.5 each):
-
-$$T_{\text{total}} = 0.6 \times 0.5 \times 0.5 = 0.15$$
-
-The effective DNI exposure factor is the average of all sample point contributions:
-
-$$f_{\text{DNI}} = \frac{1}{N} \sum_{i=1}^{N} \text{DNI}_{\text{contrib},i}$$
-
-**Core Physical Logic:**
-
-1. **Opaque absolute priority**: Any Opaque intersection on the ray path → DNI = 0
-2. **Tree transmission**: Any TreeDetail hit → Beer-Lambert transmission using total canopy path length
-3. **Translucent transmission**: Each TranslucentShade Mesh hit → multiply by $\tau$
-4. **Product rule**: All non-opaque transmittances multiply, result clamped to [0, 1]
-
-**Beer-Lambert Canopy Transmission Equation:**
-
-$$I_{\text{transmitted}} = I_{\text{DN}} \cdot \exp(-k \cdot \text{LAD} \cdot s)$$
-
-Where:
-- $s$: Geometric path length through the tree canopy [m], computed from entry/exit intersection points of the ray with the simplified canopy mesh
-- $k$: Solar radiation extinction coefficient [-], default 0.5, typical range 0.5–0.8 (broadleaf), 0.3–0.5 (conifer)
-- $\text{LAD}$: Leaf area density [m²/m³], default 1.0, typical range 0.5–8.0
-- $\tau$: Sunshade direct solar transmittance [-], default 0.05
-
-**Parameters:**
-
-| Parameter | Unit | Default | Description |
-|:---:|:---:|:---:|:---|
-| bodyHeight | m | 1.7 | Total human body height |
-| analysisHeight | m | 1.5 | Analysis eye height (for view factor calculation) |
-| samplePointCount | - | 3 | Number of sampling points in the height direction |
-| maxRayDistance | m | 500.0 | Maximum ray tracing distance |
-| rayOffset | m | 0 | Ray starting point offset |
-
-**Vegetation Canopy Path Length Calculation:**
-
-Using `CalculateCanopyPathLength`, the geometric path length is computed via `MeshLine` ray intersection with the simplified canopy mesh:
-
-$$s = t_{\text{exit}} - t_{\text{entry}}$$
-
-Where $t_{\text{entry}}$ is the first valid intersection parameter where the ray enters the canopy, and $t_{\text{exit}}$ is the last valid intersection where it exits.
-
-**Core Methods:**
-
-| Method | Function | Status |
-|:---|:---|:---|
-| `CalculateRayDNITransmission()` | Compute cumulative DNI transmission [0, 1] through all obstacles | **New (2026-06-15)** |
-| `ClassifyRayHit()` | Ray-hit classification (single obstacle, nearest) | **Deprecated**, retained for compatibility |
-| `CalculateCanopyPathLength()` | Computes geometric path length $s$ through canopy | Unchanged |
-| `CalculateDNIExposureFactor()` | Single-point effective DNI exposure factor | Internally calls `CalculateRayDNITransmission` |
-| `CalculateDNIExposureFactorsBatch()` | Batch effective DNI exposure factor (parallel) | Internally calls `CalculateDNIExposureFactor` |
-
-### 2.2 Full 4π Spherical View Factor Decomposition (Five Components)
-
-The full surrounding space of the human body (4π sphere) is decomposed into **five mutually exclusive components**, satisfying the conservation condition:
-
-$$F_{\text{SVF}} + F_{\text{GVF}} + F_{\text{OVF,opaque}} + F_{\text{TVF}} + F_{\text{TRVF}} = 1.0$$
-
-| Component | Symbol | Description |
-|:---:|:---:|:---|
-| Sky View Factor | $F_{\text{SVF}}$ | Visible sky (Z > 0, no obstruction) |
-| Ground View Factor | $F_{\text{GVF}}$ | Visible ground (Z < 0, no obstruction) |
-| Opaque Obstacle View Factor | $F_{\text{OVF,opaque}}$ | Blocked by opaque objects only |
-| Tree View Factor | $F_{\text{TVF}}$ | Blocked by tree detail meshes |
-| Translucent View Factor | $F_{\text{TRVF}}$ | Blocked by translucent shade meshes |
-
-**Algorithm Flow:**
-
-1. Use the Fibonacci (golden angle) spiral to generate $N$ uniformly distributed full-sphere direction vectors
-2. Emit a ray from the analysis point (eye height) in each direction
-3. Classify each ray by priority (**Opaque > TreeDetail > TranslucentShade**):
-   - Ray hits an opaque object → counted toward $F_{\text{OVF,opaque}}$
-   - Otherwise hits a tree detail mesh → counted toward $F_{\text{TVF}}$
-   - Otherwise hits a translucent shade mesh → counted toward $F_{\text{TRVF}}$
-   - Unoccluded and $Z > 0$ → counted toward $F_{\text{SVF}}$
-   - Unoccluded and $Z < 0$ → counted toward $F_{\text{GVF}}$
-
-> **Note:** The simplified tree canopy envelope (TreeCanopy) does **not** participate in view-factor occlusion; it is used only for Beer-Lambert path-length calculation. View-factor occlusion is based solely on the Opaque + TreeDetail + TranslucentShade meshes.
-
-**Fibonacci Sphere Sampling:**
-
-$$z_i = 1 - \frac{2i + 1}{N}, \quad r_i = \sqrt{1 - z_i^2}, \quad \theta_i = \phi \cdot i$$
-
-$$\vec{d}_i = (r_i \cos\theta_i,\; r_i \sin\theta_i,\; z_i)$$
-
-Where $\phi = \pi(3 - \sqrt{5}) \approx 2.39996$ rad is the golden angle.
-
-### 2.3 Upper-Hemisphere Sky View Factor
-
-Used for traditional sky view factor calculation considering only the upper hemisphere (no longer used in longwave decomposition, retained for compatibility):
-
-$$F_{\text{SVF}} = \frac{N_{\text{visible,sky}}}{N_{\text{total}}}$$
-
-Direction generation uses Fibonacci upper-hemisphere sampling:
-
-$$z_i = \sqrt{1 - \frac{i}{N}}, \quad i = 0, 1, \ldots, N-1$$
-
----
-
-## 3. MRT Calculator Component (OutdoorMRT.cs)
-
-### 3.1 Input Parameters
-
-| Index | Parameter | Type | Description |
-|:---:|:---:|:---:|:---|
-| 0 | EPW File | Text | EPW weather file path |
-| 1 | Analysis Points | Point3d List | Ground analysis points (must be located at ground surface Z=0, not meteorological height) |
-| 2 | Obstacle Set | Generic | **ObsSet (2026-06-15)**: Only accepts ObstacleSet encapsulated data. Connect ObsSet component. Supports opaque buildings, tree canopy transmission (Beer-Lambert), translucent sunshades, and per-category surface temperatures. **List&lt;Brep&gt;/List&lt;Mesh&gt; direct input no longer accepted** |
-| 3 | MRT Settings | Generic | MRT configuration settings (optional, default new settings) |
-| 4 | Time Settings | Generic | Simulation time period (optional, default full year 8760h) |
-| 5 | Air Temperature (Ta) | Number Tree | Air temperature [°C], supports 4 input modes (optional) |
-| 6 | Ground Temperature (Tg) | Number Tree | Ground temperature [°C], supports 4 input modes (optional) |
-| 7 | Run | Boolean | Set to true to execute simulation |
-
-> **Important Change (2026-06-16):** The Tsur (surrounding surface temperature) input has been **removed**. The surface temperatures of opaque obstacles, tree canopies, and translucent shades are provided via the T_opaque, T_tree, and T_trans inputs of the ObsSet component (single value or 8760-hourly series), falling back to air temperature $T_a$ when omitted.
-
-> **Important Change (2026-06-15):** ObsSet input (index 2) is **no longer backward-compatible**. Only accepts ObstacleSet type data; List&lt;Brep&gt; or List&lt;Mesh&gt; are rejected. Geometric obstacles must be pre-processed through the ObsSet component.
-
-**Ta/Tg Input Modes:**
-
-| Mode | Data Quantity | Description |
-|:---:|:---:|:---|
-| 1 | 1 value | Uniform fixed temperature, all time steps and all points |
-| 2 | N values (N = number of points) | Per-point fixed temperature |
-| 3 | 8760 values | Hourly varying temperature (shared by all points) |
-| 4 | N×8760 Tree | Per-point hourly varying temperature |
-
-### 3.2 Output Parameters (17 items)
-
-**MRT-related (indices 0–8):**
-
-| Index | Parameter | Description |
-|:---:|:---:|:---|
-| 0 | MRT | Mean radiant temperature [°C], per point per hour (Tree, branch = point) |
-| 1 | dTsw | MRT increment due to shortwave radiation [°C] |
-| 2 | dTlw | Total MRT increment due to longwave radiation [°C] (sum of the five components) |
-| 3 | dTlw_sky | Sky longwave component contribution [°C], $c_{\text{lw}} \cdot F_{\text{SVF}} \cdot (T_{\text{sky}} - T_{\text{ref}})$ |
-| 4 | dTlw_grd | Ground longwave component contribution [°C], $c_{\text{lw}} \cdot F_{\text{GVF}} \cdot (T_g - T_{\text{ref}})$ |
-| 5 | dTlw_opq | Opaque obstacle longwave component contribution [°C], $c_{\text{lw}} \cdot F_{\text{OVF,opaque}} \cdot (T_{\text{opaque}} - T_{\text{ref}})$ |
-| 6 | dTlw_tree | Tree canopy longwave component contribution [°C], $c_{\text{lw}} \cdot F_{\text{TVF}} \cdot (T_{\text{canopy}} - T_{\text{ref}})$ |
-| 7 | dTlw_trans | Translucent shade longwave component contribution [°C], $c_{\text{lw}} \cdot F_{\text{TRVF}} \cdot (T_{\text{trans}} - T_{\text{ref}})$ |
-| 8 | HrMRT | Hourly average MRT across all points [°C] (List) |
-
-**View factors (indices 9–13, List, one value per point):**
-
-| Index | Parameter | Description |
-|:---:|:---:|:---|
-| 9 | SVF | Sky view factor [0–1], full 4π sampling |
-| 10 | GVF | Ground view factor [0–1], full 4π sampling |
-| 11 | OVF | Opaque obstacle view factor [0–1] (**opaque only**, full 4π sampling) |
-| 12 | TVF | Tree view factor [0–1], full 4π sampling |
-| 13 | TRVF | Translucent shade view factor [0–1], full 4π sampling |
-
-**Exposure factors (indices 14–15, Tree, per point per hour):**
-
-| Index | Parameter | Description |
-|:---:|:---:|:---|
-| 14 | Exp | Solar exposure factor $f_{\text{exp}}$ [0–1] (binary: exposed/shaded) |
-| 15 | DNIExp | Effective DNI exposure factor $f_{\text{DNI}}$ [0–1], combining exposure and multi-obstacle transmission |
-
-**Other (index 16):**
-
-| Index | Parameter | Description |
-|:---:|:---:|:---|
-| 16 | SunVec | Solar vector for each analysis time step (List) |
-
-> **Note (2026-08-18):** During SPA (solar position algorithm) failure fallback hours, all outputs are still emitted item by item as in the normal path (MRT = air temperature, all radiation decomposition terms = 0), keeping the five-component longwave decomposition complete for every hour and point — the legacy fallback branch was missing the dTlw_tree / dTlw_trans outputs, which shifted branch-index-aligned downstream consumers by one hour; this is now fixed.
-
----
-
-## 4. MRT Settings Component (MRTsettings.cs)
-
-### 4.1 Input Parameters
-
-| Parameter | ID | Unit | Default | Description |
-|:---:|:---:|:---:|:---:|:---|
-| Use RayMan | RayMan | - | false | Use RayMan model instead of SolarCal |
-| Posture | Post | - | 0 | Body posture: 0=standing (f=0.725), 1=sitting (f=0.696) |
-| Body Absorptivity | Alpha | - | 0.7 | Shortwave absorptivity |
-| Body Emissivity | Epsilon | - | 0.95 | Longwave emissivity |
-| Radiative HTC | Hr | W/(m²·K) | 6.012 | Radiative heat transfer coefficient |
-| Floor Reflectance | Rho | - | 0.25 | Ground reflectance |
-| Exposure Samples | NExp | - | 3 | Number of ray tracing sampling points for exposure factor |
-| Eye Height for SVF | HSVF | m | 1.5 | Eye height for view factor calculation |
-| Body Height | HBod | m | 1.7 | Total human body height |
-| Sky Emissivity | SkyEps | - | -1 | Sky emissivity (retained for compatibility; as of 2026-08-18 no longer used in the sky temperature inversion, dew-point auto estimate is diagnostic only) |
-| SVF Sample Count | SVF_N | - | 1000 | Full 4π sphere sample count |
-| Longwave Coeff | LwCoeff | - | 1.0 | Longwave linearization coefficient; 1.0 = physically correct first-order value (default), 0.5 = reproduces legacy halved behavior |
-| Ground Emissivity | EpsGrd | - | 0.95 | Ground longwave emissivity (RayMan only) |
-| Obstacle Emissivity | EpsObs | - | 0.95 | Obstacle longwave emissivity (RayMan only; shared by opaque, tree canopy, and translucent surfaces) |
-
-> **Upgrade Migration Note (2026-08-18):** Grasshopper saves explicitly set input values inside the canvas file. If LwCoeff was saved as 0.5 in an existing canvas, it **will still pass 0.5** after recompiling — manually set it back to 1.0 or disconnect and reconnect the input; newly placed components automatically pick up the new default of 1.0.
-
----
-
-## 5. Obstacle Set Component (ObsSet.cs)
-
-### 5.1 Description
-
-The ObsSet component creates a classified obstacle set (`ObstacleSet`) that provides unified obstacle input for the MRT component, SpatialSoilThermalSimulator component, and RadSim component. By classifying obstacles into opaque objects, trees (with canopy transmission), and translucent sunshades, it enables fine-grained direct normal irradiance (DNI) calculation and five-component longwave radiation decomposition.
-
-**Core Principle (2026-06-15 Corrected):**
-- When a sample point is blocked by backward ray tracing, the traditional method completely ignores DNI contribution ($f_{\text{exp}}=0$ → DNI=0)
-- The enhanced method computes partial DNI transmission based on obstacle type, using Beer-Lambert law for vegetation and fixed transmittance for translucent materials
-- **Physical correction**: When a ray passes through multiple non-opaque obstacles, individual transmittances **multiply**, rather than taking only the nearest one
-- The effective DNI exposure factor $f_{\text{DNI}}$ combines exposure and transmission effects, replacing $f_{\text{exp}}$ in direct radiation calculations
-
-**Surface Temperature Settings (New 2026-06-16):**
-- ObsSet also provides independent surface temperature inputs for the three obstacle categories (T_opaque / T_tree / T_trans), used for the five-component longwave calculation in the MRT and soil thermal modules
-- Each temperature input accepts either a **single value** (fixed for the whole year) or **8760 values** (hourly series)
-- When omitted, the temperature falls back to the hourly air temperature $T_a$
-- The three temperature inputs are **not read by the RadSim component**; they are used solely by the MRT and soil thermal modules
-
-### 5.2 Input Parameters
-
-| Index | Parameter | ID | Type | Default | Description |
-|:---:|:---:|:---:|:---:|:---:|:---|
-| 0 | Tree Detail | TreeDet | Mesh List | — | Detailed tree geometry mesh (leaves, branches) from Tree Processor |
-| 1 | Tree Canopy | TreeCan | Mesh List | — | Simplified tree canopy envelope mesh(es) for path-length calculation |
-| 2 | Leaf Area Density | LAD | Number | 1.0 | Leaf area density [m²/m³], leaf area per unit canopy volume (clamped to 0.01–50) |
-| 3 | Extinction Coeff | k | Number | 0.5 | Solar radiation extinction coefficient [-], Beer-Lambert parameter, typical 0.5–0.8 (clamped to 0.01–1.0) |
-| 4 | Tree Temperature | T_tree | Number List | — | Tree canopy surface temperature [°C], single value or 8760 hourly values (optional; falls back to $T_a$) |
-| 5 | Translucent Shade | TransShade | Mesh List | — | Translucent sunshade / shading device mesh(es) |
-| 6 | Transmittance | τ | Number | 0.05 | Shortwave transmittance of translucent sunshades [-], range 0.0–1.0 |
-| 7 | Translucent Temperature | T_trans | Number List | — | Translucent shade surface temperature [°C], single value or 8760 hourly values (optional; falls back to $T_a$) |
-| 8 | Opaque Objects | Opaque | Mesh List | — | Opaque obstacles (buildings, walls) that fully block direct radiation |
-| 9 | Opaque Temperature | T_opaque | Number List | — | Opaque obstacle surface temperature [°C], single value or 8760 hourly values (optional; falls back to $T_a$) |
-
-All 10 inputs are optional.
-
-**Typical Transmittance Reference Values:**
-
-| Material Type | Transmittance Range |
-|:---:|:---:|
-| Perforated metal | 0.05–0.15 |
-| Shade fabric | 0.02–0.30 |
-| Polycarbonate (PC) sheet | 0.60–0.85 |
-| Glass | 0.70–0.90 |
-
-### 5.3 Output Parameters
-
-| Index | Parameter | Description |
-|:---:|:---:|:---|
-| 0 | ObsSet | Classified obstacle set (with per-category surface temperatures), connect to MRT/SpSoilSim/RadSim component's ObsSet input |
-
-### 5.4 Usage Notes
-
-1. **Tree Detail vs Tree Canopy**: Tree Detail is used for ray-hit detection (determining if a point is under tree shade) **and SVF view-factor occlusion judgment**; Tree Canopy is **only** used for Beer-Lambert path-length calculation (geometric distance $s$ the ray travels through the canopy) and **does not participate in SVF occlusion**. SVF calculation uses only Opaque + TreeDetail + TranslucentShade for physical occlusion — TreeCanopy is a simplified shrinkwrap envelope and should not be used as an occluding body. Both are required; if Tree Detail is provided without Tree Canopy, DNI transmission uses zero path length.
-
-2. **Strict Type Requirement (2026-06-15)**: The ObsSet inputs of MRT, SpSoilSim, and RadSim components **only accept ObstacleSet type data**, no longer backward-compatible with List&lt;Brep&gt; or List&lt;Mesh&gt; direct input. Geometric obstacles must be pre-processed through the ObsSet component.
-
-3. **Mesh Input**: The ObsSet component itself supports direct Mesh type input. If Surface or Brep types are provided, Grasshopper can implicitly convert them to Mesh.
-
-4. **Temperature Input Modes**: T_opaque / T_tree / T_trans accept ≥8760 values as an hourly series; a single value is applied year-round; when omitted, downstream components fall back to the hourly air temperature.
-
----
-
-## 6. References
-
-1. ASHRAE Standard 55-2017: Thermal Environmental Conditions for Human Occupancy. American Society of Heating, Refrigerating and Air-Conditioning Engineers, Atlanta, GA, 2017.
-
-2. Arens, E., et al. (2015). Modeling the comfort effects of short-wave solar radiation indoors. *Building and Environment*, 88, 3-9. https://doi.org/10.1016/j.buildenv.2014.09.004
-
-3. Matzarakis, A., Rutz, F., & Mayer, H. (2010). Modelling radiation fluxes in simple and complex environments: basics of the RayMan model. *International Journal of Biometeorology*, 54, 131-139. https://doi.org/10.1007/s00484-009-0261-5
-
-4. ISO 7726:1998. Ergonomics of the thermal environment — Instruments for measuring physical quantities. International Organization for Standardization, Geneva, 1998.
-
-5. Thorsson, S., Lindberg, F., Eliasson, I., & Holmer, B. (2007). Different methods for estimating the mean radiant temperature in an outdoor urban setting. *International Journal of Climatology*, 27(14), 1983-1993. https://doi.org/10.1002/joc.1537
+| Symbol | Meaning | Unit | Value / source |
+|:---:|:---|:---:|:---|
+| $\alpha$ | Body short-wave absorptivity | — | 0.7 (Arens et al. 2015) |
+| $\varepsilon$ | Body long-wave emissivity | — | 0.95 |
+| $h_r$ | Radiative heat transfer coefficient | W/(m²·K) | 5.1 default (ASHRAE 55) |
+| $f$ | Posture efficiency factor | — | 0.725 (standing) / 0.696 (seated) |
+| $\rho_g$ | Ground short-wave reflectance | — | 0.2 default, configurable |
+| $c_{\mathrm{lw}}$ | Long-wave linearization coefficient | — | 1.0 (exact first-order $T^4$ expansion) |
+| $k_c$ | Canopy extinction coefficient | — | 0.5 (Beer–Lambert, unified) |
+| LAD | Leaf area density | m²/m³ | 1.0 default, configurable |
+| $\tau$ | Translucent transmittance | — | 0.05 default, configurable |
+| $\sigma$ | Stefan–Boltzmann constant | W/(m²·K⁴) | 5.67×10⁻⁸ |
+| $\varepsilon_g$ | Globe emissivity | — | 0.95 (ISO 7726) |
+| $D$ | Globe diameter | m | 0.15 (ISO 7726) |
+| $v_{\mathrm{th}}$ | Convection-regime wind threshold | m/s | 0.3 |
+
+## 8. Implementation and data chain
+
+1. **Pre-processing**: a one-off 4π ray tracing per receptor yields the five view factors and the DNI exposure factor; the canopy characteristic thickness is computed once outside the hourly loop (`canopyThicknessOverride`).
+2. **Hourly loop**: EPW hourly weather (air temperature, DNI, DHI, GHI, downwelling IR) → NREL SPA solar position (VSOP87 periodic terms with B and C in radians; validated against the J2000 and 2003-10-17 epoch anchors) → MRT and short/long-wave decomposition per model → hourly series and spatial distributions.
+3. **Input hygiene**: non-negative cleaning of DNI/DHI/GHI; clear-sky fallback for missing IR; sky temperature clamped to [200, 340] K; MRT clamped to [−60, 90] °C.
+4. **Performance**: view factors and sampling counts (`NExp`, `SVF_N`) are configurable; receptors are independent and computed in parallel.
+
+## 9. Applicability and limitations
+
+- SolarCal suits fast engineering assessment; RayMan suits research requiring accurate long-wave anisotropy. Both share the same obstruction and view-factor framework, keeping results consistent.
+- A uniform air-temperature field is assumed; unprovided surface temperatures fall back to air temperature (a conservative proxy that underestimates departures under strong sun or night-time radiative cooling).
+- Tree shading relies on the paired input of tree-detail meshes and simplified canopy volumes; providing detail meshes alone approximates to no attenuation of direct/diffuse radiation (an input-usage convention).
+- EPW support is restricted to hourly records (8760/8784, RecordsPerHour = 1) by design.
+
+## 10. References
+
+1. ASHRAE Standard 55-2017. *Thermal Environmental Conditions for Human Occupancy*. ASHRAE.
+2. Arens, E., Hoyt, T., Zhou, X., Huang, L., Zhang, H., Schiavon, S. (2015). Modeling the comfort effects of short-wave solar radiation indoors. *Building and Environment*, 88, 3–9.
+3. Matzarakis, A., Rutz, F., Mayer, H. (2010). Modelling radiation fluxes in simple and complex environments: basics of the RayMan model. *International Journal of Biometeorology*, 54, 131–139.
+4. ISO 7726:1998. *Ergonomics of the thermal environment — Instruments for measuring physical quantities*.
+5. Thorsson, S., Lindberg, F., Eliasson, I., Holmer, B. (2007). Different methods for estimating the mean radiant temperature in an outdoor urban setting. *International Journal of Climatology*, 27, 1983–1993.
+6. Reda, I., Andreas, A. (2004/2008). *Solar Position Algorithm for Solar Radiation Applications*. NREL Report TP-560-34302.
+7. Kubaha, K., Fiala, D., Toftum, J., Taki, A.H. (2004). Human projected area factors for detailed direct and diffuse solar radiation analysis. *International Journal of Biometeorology*, 49, 113–129.

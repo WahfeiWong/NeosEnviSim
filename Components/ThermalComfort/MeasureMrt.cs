@@ -156,10 +156,10 @@ namespace ThermalComfort
         /// </summary>
         protected override void RegisterInputParams(GH_InputParamManager pManager)
         {
-            // Input 0: Globe temperature [tg]
+            // Input 0: Globe temperature [tbg]
             pManager.AddNumberParameter(
                 name: "Black Globe Temp",
-                nickname: "Tg",
+                nickname: "Tbg",
                 description: "Globe temperature [°C]. Measurement reading from the globe thermometer.",
                 access: GH_ParamAccess.item,
                 @default: 25.0);

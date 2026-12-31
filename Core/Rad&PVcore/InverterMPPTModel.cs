@@ -63,7 +63,9 @@ namespace SolarPV.Core
             double zeta = dcPower / dcRating;
 
             // Calculate operating efficiency using PVWatts polynomial
-            // eta_op = eta_nom * PLR, where PLR is the part-load ratio
+            // PVWatts v5: eta = (eta_nom / eta_ref) * PLR.
+            // eta_ref=0.9637 is the polynomial value at zeta=1.0, so
+            // the normalized curve returns eta_nom at rated operating power.
             double plr; // Part-load ratio
 
             if (zeta >= 0.01 && zeta <= 1.2)
@@ -86,7 +88,8 @@ namespace SolarPV.Core
                 plr = Math.Max(0.0, plr);
             }
 
-            double etaOp = config.NominalEfficiency * plr;
+            const double pvWattsReferenceEfficiency = 0.9637;
+            double etaOp = config.NominalEfficiency * plr / pvWattsReferenceEfficiency;
             etaOp = Math.Max(0.0, Math.Min(0.99, etaOp));
 
             double acPower = dcPower * etaOp;
@@ -160,9 +163,22 @@ namespace SolarPV.Core
                 double stcTempDeviation = 0.0; // 25°C - 25°C = 0
                 double stcVoltageFactor = 1.0 + tempCoeffV * stcTempDeviation;
 
-                // Target: string voltage near MPPT midpoint at STC
+                // Target: string voltage near MPPT midpoint at STC, bounded by the
+                // temperature extremes: cold Voc must stay below the absolute DC limit
+                // and hot Vmp must stay above the MPPT minimum.
                 double targetVoltage = (config.MPPTMinVoltage + config.MPPTMaxVoltage) / 2.0;
-                modulesPerString = Math.Max(1, (int)(targetVoltage / (nominalVmp * stcVoltageFactor)));
+                double vocColdFactor = 1.0 + tempCoeffVoc * (-10.0 - 25.0); // cold night / startup
+                double vmpHotFactor = 1.0 + tempCoeffV * (70.0 - 25.0);     // hot cell
+                int nMaxVoc = Math.Max(1, (int)Math.Floor((config.MPPTMaxVoltage + 100.0)
+                    / Math.Max(0.1, nominalVoc * vocColdFactor)));
+                int nMaxStc = Math.Max(1, (int)Math.Floor(config.MPPTMaxVoltage
+                    / Math.Max(0.1, nominalVmp)));
+                int nMinHot = Math.Max(1, (int)Math.Ceiling(config.MPPTMinVoltage
+                    / Math.Max(0.1, nominalVmp * vmpHotFactor)));
+                int nMax = Math.Min(nMaxVoc, nMaxStc);
+                int nMin = Math.Min(nMinHot, nMax);
+                int nMid = (int)Math.Floor(targetVoltage / Math.Max(0.1, nominalVmp * stcVoltageFactor));
+                modulesPerString = Math.Max(1, Math.Max(nMin, Math.Min(nMax, nMid)));
 
                 // FIX P5: Do NOT store back to config - use the ref parameter instead.
                 // This prevents side effects when multiple components share the same config object.

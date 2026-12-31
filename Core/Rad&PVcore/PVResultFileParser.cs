@@ -202,7 +202,10 @@ namespace SolarPV.Core
         private static List<double> ParseCommaLine(string line)
         {
             if (string.IsNullOrWhiteSpace(line)) return new List<double>();
-            return line.Split(',').Select(s => ParseDouble(s.Trim())).ToList();
+            // Empty entries must be dropped: otherwise an empty list written as ""
+            // is parsed back as a single [0.0] element.
+            return line.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
+                       .Select(s => ParseDouble(s.Trim())).ToList();
         }
 
         private static List<List<Point3d>> ReadPoint3dPanels(ref int idx, string[] lines)

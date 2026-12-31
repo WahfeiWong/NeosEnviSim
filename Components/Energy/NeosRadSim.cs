@@ -41,7 +41,7 @@ namespace SolarPV
     /// History:
     /// - 2024-05-03: Original PVSimulator fixes (Perez SVF, per-face temperature, shadow ray offset, IAM, nighttime AC, stratified SVF, leap year)
     /// - 2025-05-04: P1-P11 fixes (Perez fallback, Voc protection, NOCT correction, ref modulesPerString, bifacial warning, etc.)
-    /// - 2026-05-04: Auto geometry inference, rear SVF ray tracing, NOCT eta_ref config, Parallel.For exception handling, EPW sub-hourly support
+    /// - 2026-05-04: Auto geometry inference, rear SVF ray tracing, NOCT eta_ref config, Parallel.For exception handling, explicit hourly-EPW contract
     /// - 2026-05-05: Renamed to NeosRadSim. Added sunshine duration, obstacle view factor, per-face hourly radiation,
     ///              categorized file outputs, 6 reader components.
     /// - 2026-05-22: Unified mesh generation via Geometry.Core (Rhino gridded meshing, aligns with Ladybug LB Generate Point Grid).
@@ -250,10 +250,11 @@ namespace SolarPV
                 return;
             }
 
-            timeConfig.GetHourRange(out startHoy, out endHoy, epwData.HourCount - 1);
+            // allowWrap: a period crossing the year end (endHoy < startHoy) is
+            // enumerated with wrap-around instead of being collapsed to one hour.
+            timeConfig.GetHourRange(out startHoy, out endHoy, epwData.HourCount - 1, true);
             startHoy = Math.Max(0, Math.Min(epwData.HourCount - 1, startHoy));
             endHoy = Math.Max(0, Math.Min(epwData.HourCount - 1, endHoy));
-            if (startHoy > endHoy) { int tmp = startHoy; startHoy = endHoy; endHoy = tmp; }
 
             string obsInfo = obstacleSet != null && obstacleSet.HasAnyObstacles
                 ? $"ObsSet: Opaque={obstacleSet.OpaqueObjectMeshes?.Count ?? 0}, " +
@@ -303,7 +304,10 @@ namespace SolarPV
                         {
                             Center = center,
                             Normal = normal,
-                            Area = FaceExtractor.GetArea(mesh, i) * pvConfig.ActiveAreaRatio,
+                            // Gross module area: pvConfig.Efficiency is the module
+                            // efficiency referenced to the gross area, so the active
+                            // area ratio must NOT be applied a second time here.
+                            Area = FaceExtractor.GetArea(mesh, i),
                             TiltAngle = SolarGeometry.TiltAngleFromNormal(normal) * Math.PI / 180.0,
                             SVF = 0,
                             RearSVF = 0,
@@ -339,15 +343,23 @@ namespace SolarPV
 
             if (pvConfig.EnableBifacial && (pvConfig.RowSpacing < 0 || pvConfig.ModuleHeight < 0))
             {
+                // One sample per module (mean of its faces): inter-row spacing must be
+                // measured between modules, not between the cells of a module.
                 var centers = new List<Point3d>();
                 var normals = new List<Vector3d>();
                 foreach (var panel in allFaceData)
                 {
+                    if (panel.Count == 0) continue;
+                    double cx = 0, cy = 0, cz = 0, nx = 0, ny = 0, nz = 0;
                     foreach (var fd in panel)
                     {
-                        centers.Add(fd.Center);
-                        normals.Add(fd.Normal);
+                        cx += fd.Center.X; cy += fd.Center.Y; cz += fd.Center.Z;
+                        nx += fd.Normal.X; ny += fd.Normal.Y; nz += fd.Normal.Z;
                     }
+                    centers.Add(new Point3d(cx / panel.Count, cy / panel.Count, cz / panel.Count));
+                    Vector3d nAvg = new Vector3d(nx, ny, nz);
+                    nAvg.Unitize();
+                    normals.Add(nAvg);
                 }
 
                 double inferredRowSpacing, inferredModuleHeight, confidence;
@@ -390,15 +402,15 @@ namespace SolarPV
             // TreeCanopy is excluded — it exists only for Beer-Lambert path-length in DNI.
             // ENHANCED (2026-06-16): Pass full ObstacleSet for decomposed view factor calculation.
             // SVF, TVF, TRVF, and OVF_opaque are computed separately.
-            CalculateSVF(allFaceData, obstacleSet, pvMeshes, rayConfig.SVFSampleCount, rayConfig.SVFRayOffset);
+            CalculateSVF(allFaceData, obstacleSet, pvMeshes, rayConfig.SVFSampleCount, rayConfig.SVFRayOffset, rayConfig.MaxShadowDistance);
 
             if (pvConfig.EnableBifacial)
             {
                 AddRuntimeMessage(GH_RuntimeMessageLevel.Remark, "Calculating rear-side Sky View Factors...");
-                CalculateRearSVF(allFaceData, obstacleSet, pvMeshes, rayConfig.SVFSampleCount, rayConfig.SVFRayOffset);
+                CalculateRearSVF(allFaceData, obstacleSet, pvMeshes, rayConfig.SVFSampleCount, rayConfig.SVFRayOffset, rayConfig.MaxShadowDistance);
             }
 
-            int numHours = endHoy - startHoy + 1;
+            int numHours = SimulationTimeConfig.GetHourCount(startHoy, endHoy, epwData.HourCount);
             List<double> hourlyTotalDc = new List<double>(numHours);
             List<double> hourlyTotalAc = new List<double>(numHours);
             List<double> hourlyCellTemps = new List<double>(numHours);
@@ -442,10 +454,29 @@ namespace SolarPV
                 }
             }
 
-            // Main simulation loop
-            for (int hoy = startHoy; hoy <= endHoy; hoy++)
+            // Obstacle set used for the direct-beam exposure factor. The PV array
+            // itself is added as an opaque obstacle so that inter-row / inter-panel
+            // shading is applied to the direct component, consistent with the SVF
+            // ray tracing (which already treats the PV meshes as opaque blockers).
+            var dniObstacleSet = new ObstacleSet
             {
-                int hourIndex = hoy - startHoy;
+                TreeDetailMeshes = obstacleSet?.TreeDetailMeshes ?? new List<Mesh>(),
+                TreeCanopyMeshes = obstacleSet?.TreeCanopyMeshes ?? new List<Mesh>(),
+                LeafAreaDensity = obstacleSet?.LeafAreaDensity ?? 1.0,
+                ExtinctionCoefficient = obstacleSet?.ExtinctionCoefficient ?? 0.5,
+                TranslucentShadeMeshes = obstacleSet?.TranslucentShadeMeshes ?? new List<Mesh>(),
+                TranslucentTransmittance = obstacleSet?.TranslucentTransmittance ?? 0.05,
+                OpaqueObjectMeshes = new List<Mesh>()
+            };
+            if (obstacleSet?.OpaqueObjectMeshes != null)
+                dniObstacleSet.OpaqueObjectMeshes.AddRange(obstacleSet.OpaqueObjectMeshes);
+            dniObstacleSet.OpaqueObjectMeshes.AddRange(pvMeshes);
+
+            // Main simulation loop (wraps across the year end when endHoy < startHoy)
+            for (int k = 0; k < numHours; k++)
+            {
+                int hourIndex = k;
+                int hoy = (startHoy + k) % epwData.HourCount;
                 var record = epwData.GetHour(hoy);
 
                 double windSpeed = Math.Max(0, record.WindSpeed * tempConfig.WindSpeedFactor);
@@ -462,13 +493,13 @@ namespace SolarPV
                             fd.HourlyFrontDC.Add(0.0);
                             fd.HourlyFrontRadiation.Add(0.0);
                             fd.HourlyFrontAC.Add(0.0);
-                            if (pvConfig.EnableBifacial)
-                            {
-                                fd.HourlyRearEnergy.Add(0.0);
-                                fd.HourlyRearDC.Add(0.0);
-                                fd.HourlyRearRadiation.Add(0.0);
-                                fd.HourlyRearAC.Add(0.0);
-                            }
+                            // Rear hourly arrays must stay aligned with the front
+                            // arrays (one entry per analysed hour) even when the
+                            // bifacial model is disabled.
+                            fd.HourlyRearEnergy.Add(0.0);
+                            fd.HourlyRearDC.Add(0.0);
+                            fd.HourlyRearRadiation.Add(0.0);
+                            fd.HourlyRearAC.Add(0.0);
                         }
                     }
                     hourlyTotalDc[hourIndex] = 0;
@@ -478,14 +509,20 @@ namespace SolarPV
                     continue;
                 }
 
+                // EPW Hour=1, Minute=60 represents 00:00-01:00.
+                // Evaluate solar position at the midpoint of that hourly interval.
+                DateTime solarTime = new DateTime(record.Year, record.Month, record.Day)
+                    .AddHours(record.Hour - 1)
+                    .AddMinutes(30);
+
                 var spaData = new SPACalculator.SPAData
                 {
-                    Year = record.Year,
-                    Month = record.Month,
-                    Day = record.Day,
-                    Hour = record.Hour - 1,
-                    Minute = record.Minute,
-                    Second = 0,
+                    Year = solarTime.Year,
+                    Month = solarTime.Month,
+                    Day = solarTime.Day,
+                    Hour = solarTime.Hour,
+                    Minute = solarTime.Minute,
+                    Second = solarTime.Second,
                     Timezone = epwData.TimeZone,
                     DeltaUt1 = 0,
                     DeltaT = SPACalculator.EstimateDeltaT(record.Year),
@@ -508,13 +545,13 @@ namespace SolarPV
                             fd.HourlyFrontDC.Add(0.0);
                             fd.HourlyFrontRadiation.Add(0.0);
                             fd.HourlyFrontAC.Add(0.0);
-                            if (pvConfig.EnableBifacial)
-                            {
-                                fd.HourlyRearEnergy.Add(0.0);
-                                fd.HourlyRearDC.Add(0.0);
-                                fd.HourlyRearRadiation.Add(0.0);
-                                fd.HourlyRearAC.Add(0.0);
-                            }
+                            // Rear hourly arrays must stay aligned with the front
+                            // arrays (one entry per analysed hour) even when the
+                            // bifacial model is disabled.
+                            fd.HourlyRearEnergy.Add(0.0);
+                            fd.HourlyRearDC.Add(0.0);
+                            fd.HourlyRearRadiation.Add(0.0);
+                            fd.HourlyRearAC.Add(0.0);
                         }
                     }
                     hourlyTotalDc[hourIndex] = 0;
@@ -534,13 +571,13 @@ namespace SolarPV
                             fd.HourlyFrontDC.Add(0.0);
                             fd.HourlyFrontRadiation.Add(0.0);
                             fd.HourlyFrontAC.Add(0.0);
-                            if (pvConfig.EnableBifacial)
-                            {
-                                fd.HourlyRearEnergy.Add(0.0);
-                                fd.HourlyRearDC.Add(0.0);
-                                fd.HourlyRearRadiation.Add(0.0);
-                                fd.HourlyRearAC.Add(0.0);
-                            }
+                            // Rear hourly arrays must stay aligned with the front
+                            // arrays (one entry per analysed hour) even when the
+                            // bifacial model is disabled.
+                            fd.HourlyRearEnergy.Add(0.0);
+                            fd.HourlyRearDC.Add(0.0);
+                            fd.HourlyRearRadiation.Add(0.0);
+                            fd.HourlyRearAC.Add(0.0);
                         }
                     }
                     hourlyTotalDc[hourIndex] = 0;
@@ -563,10 +600,10 @@ namespace SolarPV
                 // Replaces the legacy binary IsShaded for DNI calculation.
                 // =====================================================================
                 double[] dniTransmissionFactors = null;
-                if (obstacleSet != null && obstacleSet.HasAnyObstacles)
+                if (dniObstacleSet.HasAnyObstacles)
                 {
                     dniTransmissionFactors = HumanExposureModel.CalculateDNIExposureFactorsBatch(
-                        allFaceCenters, sunVec, obstacleSet,
+                        allFaceCenters, sunVec, dniObstacleSet,
                         0.0, 1, rayConfig.MaxShadowDistance);
                 }
 
@@ -585,7 +622,7 @@ namespace SolarPV
                         double directEffective = 0;
                         double cosTheta = fd.Normal * sunVec;
                         cosTheta = Math.Max(-1.0, Math.Min(1.0, cosTheta));
-                        double incidenceRad = Math.Acos(Math.Abs(cosTheta));
+                        double incidenceRad = Math.Acos(cosTheta);
 
                         // ENHANCED (2026-06-15): Fine-grained DNI transmission
                         // Legacy: bool isShaded = IsShaded(...); frontSunVisible = !isShaded;
@@ -608,7 +645,8 @@ namespace SolarPV
                         }
 
                         // Front-side sunshine tracking (geometric: sun above horizon and some DNI reaches face)
-                        bool frontSunVisible = dniTransmissionFactor > 0.001 && cosTheta > 0;
+                        bool frontSunVisible = dniTransmissionFactor > 0.001 && cosTheta > 0
+                            && record.DirectNormalRadiation > 0;
                         if (frontSunVisible)
                             fd.FrontSunshineHours += timeStepHours;
 
@@ -688,9 +726,36 @@ namespace SolarPV
 
                         hourTotalIrr += totalIrradiance;
 
+                        // Rear-side irradiance (computed before the cell temperature so that
+                        // the thermal model accounts for absorption on both faces).
+                        double rearIrradiance = 0;
+                        if (pvConfig.EnableBifacial)
+                        {
+                            // Direct beam reaching the rear face (sun behind the module):
+                            // cosine of incidence on the rear normal (-Normal).
+                            double cosRear = Math.Max(0.0, Vector3d.Multiply(-fd.Normal, sunVec));
+                            rearIrradiance = BifacialModel.CalculateRearIrradiance(
+                                record.GlobalHorizontalRadiation,
+                                record.DiffuseHorizontalRadiation,
+                                record.DirectNormalRadiation,
+                                pvConfig.Albedo,
+                                fd.TiltAngle,
+                                pvConfig.ModuleHeight,
+                                pvConfig.RowSpacing,
+                                fd.SVF,
+                                fd.RearSVF,
+                                pvConfig.RearGainFactor,
+                                cosRear);
+                        }
+
+                        // Effective irradiance heating the cells: front plus the bifacial
+                        // fraction of the rear irradiance.
+                        double cellIrradiance = totalIrradiance
+                            + rearIrradiance * pvConfig.BifacialityFactor;
+
                         double faceCellTemp = tempConfig.EnableTemperatureModel
                             ? TemperatureModel.CalculateCellTemperature(
-                                record.DryBulbTemperature, totalIrradiance, windSpeed,
+                                record.DryBulbTemperature, cellIrradiance, windSpeed,
                                 tempConfig.NOCT, tempConfig.MountingType,
                                 pvConfig.Efficiency, tempConfig.NOCTReferenceEfficiency)
                             : record.DryBulbTemperature;
@@ -714,23 +779,14 @@ namespace SolarPV
                         double rearEnergyKwh = 0;
                         if (pvConfig.EnableBifacial)
                         {
-                            double rearIrradiance = BifacialModel.CalculateRearIrradiance(
-                                record.GlobalHorizontalRadiation,
-                                record.DiffuseHorizontalRadiation,
-                                record.DirectNormalRadiation,
-                                pvConfig.Albedo,
-                                fd.TiltAngle,
-                                pvConfig.ModuleHeight,
-                                pvConfig.RowSpacing,
-                                fd.SVF,
-                                fd.RearSVF,
-                                pvConfig.RearGainFactor);
-
-                            double grossArea = fd.Area / pvConfig.ActiveAreaRatio;
+                            // fd.Area is the gross module area and eff is the gross-area
+                            // module efficiency, so the active-area ratio is passed as 1.0
+                            // (it was already accounted for in the efficiency definition).
+                            double grossArea = fd.Area;
                             double rearPowerWatts = BifacialModel.CalculateBifacialGain(
                                 rearIrradiance, totalIrradiance,
                                 pvConfig.BifacialityFactor, eff,
-                                pvConfig.ActiveAreaRatio, grossArea);
+                                1.0, grossArea);
 
                             rearEnergyKwh = rearPowerWatts / 1000.0 * systemLossFactor;
                             fd.HourlyRearEnergy.Add(rearEnergyKwh);
@@ -918,7 +974,13 @@ namespace SolarPV
                 foreach (var v in mesh.Vertices)
                     mdata.VertexCoordinates.Add(new double[] { v.X, v.Y, v.Z });
                 foreach (var f in mesh.Faces)
-                    mdata.FaceIndices.Add(new[] { f.A, f.B, f.C, f.D });
+                {
+                    // Encode triangles with D = -1 so the reader can rebuild them as
+                    // triangles instead of a degenerate quad (A,B,C,C).
+                    mdata.FaceIndices.Add(f.IsTriangle
+                        ? new[] { f.A, f.B, f.C, -1 }
+                        : new[] { f.A, f.B, f.C, f.D });
+                }
                 geo.Meshes.Add(mdata);
             }
         }
@@ -1130,7 +1192,7 @@ namespace SolarPV
         /// Conservation: SVF + OVF_opaque + TVF + TRVF = 1.0
         /// </summary>
         private void CalculateSVF(List<List<FaceData>> allFaceData, ObstacleSet obstacleSet,
-            List<Mesh> pvMeshes, int sampleCount, double rayOffset)
+            List<Mesh> pvMeshes, int sampleCount, double rayOffset, double maxRayDistance = 500.0)
         {
             List<Vector3d> skyDirections = SolarGeometry.GenerateHemisphereDirections(sampleCount);
             int totalSkyDirs = skyDirections.Count;
@@ -1191,7 +1253,7 @@ namespace SolarPV
                                 {
                                     if (mesh == null || mesh.Faces.Count == 0) continue;
                                     double t = Intersection.MeshRay(mesh, ray);
-                                    if (t > 0.001 && t <= 500)
+                                    if (t > 0.001 && t <= maxRayDistance)
                                     {
                                         opaqueRays++;
                                         classified = true;
@@ -1207,7 +1269,7 @@ namespace SolarPV
                                 {
                                     if (mesh == null || mesh.Faces.Count == 0) continue;
                                     double t = Intersection.MeshRay(mesh, ray);
-                                    if (t > 0.001 && t <= 500)
+                                    if (t > 0.001 && t <= maxRayDistance)
                                     {
                                         treeRays++;
                                         classified = true;
@@ -1223,7 +1285,7 @@ namespace SolarPV
                                 {
                                     if (mesh == null || mesh.Faces.Count == 0) continue;
                                     double t = Intersection.MeshRay(mesh, ray);
-                                    if (t > 0.001 && t <= 500)
+                                    if (t > 0.001 && t <= maxRayDistance)
                                     {
                                         translucentRays++;
                                         classified = true;
@@ -1241,7 +1303,7 @@ namespace SolarPV
                                     var mesh = pvMeshes[m];
                                     if (mesh == null || mesh.Faces.Count == 0) continue;
                                     double t = Intersection.MeshRay(mesh, ray);
-                                    if (t > 0.001 && t <= 500)
+                                    if (t > 0.001 && t <= maxRayDistance)
                                     {
                                         opaqueRays++; // PV panels count as opaque
                                         classified = true;
@@ -1295,7 +1357,7 @@ namespace SolarPV
         /// Priority: Opaque &gt; TreeDetail &gt; TranslucentShade.
         /// </summary>
         private void CalculateRearSVF(List<List<FaceData>> allFaceData, ObstacleSet obstacleSet,
-            List<Mesh> pvMeshes, int sampleCount, double rayOffset)
+            List<Mesh> pvMeshes, int sampleCount, double rayOffset, double maxRayDistance = 500.0)
         {
             List<Vector3d> skyDirections = SolarGeometry.GenerateHemisphereDirections(sampleCount);
 
@@ -1354,7 +1416,7 @@ namespace SolarPV
                                 {
                                     if (mesh == null || mesh.Faces.Count == 0) continue;
                                     double t = Intersection.MeshRay(mesh, ray);
-                                    if (t > 0.001 && t <= 500)
+                                    if (t > 0.001 && t <= maxRayDistance)
                                     {
                                         opaqueRays++;
                                         classified = true;
@@ -1370,7 +1432,7 @@ namespace SolarPV
                                 {
                                     if (mesh == null || mesh.Faces.Count == 0) continue;
                                     double t = Intersection.MeshRay(mesh, ray);
-                                    if (t > 0.001 && t <= 500)
+                                    if (t > 0.001 && t <= maxRayDistance)
                                     {
                                         treeRays++;
                                         classified = true;
@@ -1386,7 +1448,7 @@ namespace SolarPV
                                 {
                                     if (mesh == null || mesh.Faces.Count == 0) continue;
                                     double t = Intersection.MeshRay(mesh, ray);
-                                    if (t > 0.001 && t <= 500)
+                                    if (t > 0.001 && t <= maxRayDistance)
                                     {
                                         translucentRays++;
                                         classified = true;
@@ -1404,7 +1466,7 @@ namespace SolarPV
                                     var mesh = pvMeshes[m];
                                     if (mesh == null || mesh.Faces.Count == 0) continue;
                                     double t = Intersection.MeshRay(mesh, ray);
-                                    if (t > 0.001 && t <= 500)
+                                    if (t > 0.001 && t <= maxRayDistance)
                                     {
                                         opaqueRays++;
                                         classified = true;

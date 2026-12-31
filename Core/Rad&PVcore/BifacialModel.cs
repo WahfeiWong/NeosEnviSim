@@ -61,7 +61,8 @@ namespace SolarPV.Core
             double albedo, double tiltRad,
             double panelHeight, double rowSpacing,
             double frontSvf, double rearSvf,
-            double rearGainFactor = 1.0)
+            double rearGainFactor = 1.0,
+            double cosRearIncidence = 0.0)
         {
             double cosTilt = Math.Cos(tiltRad);
             double sinTilt = Math.Sin(tiltRad);
@@ -111,8 +112,16 @@ namespace SolarPV.Core
                 shadingFactor = Math.Max(0.1, Math.Min(1.0, shadingFactor));
             }
 
+            // Direct beam reaching the rear face (sun behind the module):
+            // cosRearIncidence = max(0, dot(rearNormal, sunDir)) is supplied by the
+            // caller. Only the part passing through the inter-row gap hits the rear,
+            // approximated with the same row shading factor.
+            double rearDirect = Math.Max(0.0, dni) * Math.Max(0.0, cosRearIncidence);
+
             // Total rear irradiance with shading and empirical correction
-            double rearIrradiance = (groundReflected * shadingFactor + skyDiffuse) * rearGainFactor;
+            double rearIrradiance = (groundReflected * shadingFactor
+                + skyDiffuse
+                + rearDirect * shadingFactor) * rearGainFactor;
 
             return Math.Max(0, rearIrradiance);
         }

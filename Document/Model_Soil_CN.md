@@ -1,625 +1,369 @@
-# 土壤热物理模块
+# 土壤热物理模块：模型方法文档
 
-## 1. 模型概述
+## 1. 概述与适用范围
 
-土壤热物理模块采用耦合的 Force-Restore + Penman-Monteith（单源）方法，逐时模拟地表温度和地表能量平衡。模型由三个核心组件构成：
+本模块模拟裸土及均匀下垫面的地表温度与地表能量平衡，为微气候与建筑环境模拟提供下边界热通量与地表温度边界条件。模型由三个耦合的子模型构成：
 
-| 组件 | 方法 | 参考文献 |
-|-----------|--------|-----------|
-| 土壤温度动态 | Force-Restore 方法 | Deardorff (1978); Noilhan & Planton (1989) |
-| 潜热通量 | Penman-Monteith（单源） | Allen et al. (1998) FAO-56; ISBA |
-| 空气动力学阻力 | 对数律含稳定度修正 | Louis (1979) |
-| 太阳位置 | SPA（太阳位置算法） | Reda & Andreas (2004), NREL |
+| 子模型 | 方法 | 关键参考文献 |
+|---|---|---|
+| 土壤温度动态 | Force-Restore 双层方案 | Deardorff (1978)；Noilhan & Planton (1989) |
+| 地表潜热（蒸散） | Penman–Monteith 单源模型 / 简化 $\beta$ 法 | Allen et al. (1998, FAO-56)；Noilhan & Planton (1989)；Kondo & Saigusa (1994) |
+| 近地层湍流输送 | 中性对数风廓线 + 总体理查森数稳定度修正 | Louis (1979) |
 
-本模块提供两个模拟器：
-- **SoilThermalSimulator** (`SoilSim`)：单点模拟
-- **SpatialSoilThermalSimulator** (`SpSoilSim`)：多点空间模拟，支持逐点辐射修正（SVF、精细化 DNI 暴露因子、周围反射率/发射率）
-
-**增强版（2026-06-15）：** 修正 DNI 物理模型——当射线同时与多类非 Opaque 障碍物相交时，DNI 贡献率改为多种（或多个同类）障碍物各自 DNI 贡献率的**乘积**，而非仅考虑从太阳方向最近的遮挡。SpatialSoilThermalSimulator 组件新增独立 ObsSet 输入端（索引 2），GroundSettings 组件删除 ObsSet 输入端。ObsSet 输入端**不再向后兼容**，仅接受 ObstacleSet 封装数据。
-
-**增强版（2026-06-14）：** 空间模拟器引入精细化 DNI（直接法向辐射）暴露因子计算，替代原有的二值暴露因子 $f_{\text{exp}}$。通过分类障碍物设置集（ObstacleSet）支持三种障碍物类型的差异化透射处理：不透光物体（完全阻挡）、树木（Beer-Lambert 冠层透射）、半透明遮阳构件（固定透射率），实现更精确的短波辐射计算。
-
----
-
-## 2. Force-Restore 土壤温度模型
-
-### 2.1 表层温度更新
-
-地表温度 $T_1$（表层）通过 Force-Restore 方程更新：
-
-$$\frac{dT_1}{dt} = C_{\text{flux}} \cdot G - C_{\text{restore}} \cdot (T_1 - T_2)$$
-
-离散形式（子步迭代）：
-
-$$T_1^{\text{new}} = T_1^{\text{prev}} + \Delta t \cdot \left[ C_{\text{flux}} \cdot G - C_{\text{restore}} \cdot (T_1^{\text{guess}} - T_2^{\text{prev}}) \right]$$
-
-| 参数 | 符号 | 单位 | 说明 |
-|-----------|--------|------|-------------|
-| 表层温度 | $T_1$ | $^{\circ}\mathrm{C}$ | 地表温度（状态变量） |
-| 深层温度 | $T_2$ | $^{\circ}\mathrm{C}$ | 深层土壤温度（状态变量） |
-| 土壤热通量 | $G$ | $\mathrm{W/m^2}$ | 进入土壤的净热通量 |
-| 时间步长 | $\Delta t$ | $\mathrm{s}$ | 子步时长 $= 3600 / N_{\text{sub}} / N_{\text{hourly}}$ |
-| 每小时子步数 | $N_{\text{sub}}$ | -- | 默认 10，范围 [1, 60] |
-
-### 2.2 深层温度更新
-
-$$\frac{dT_2}{dt} = C_{\text{flux2}} \cdot G + C_{\text{deep}} \cdot (T_1 - T_2)$$
-
-离散形式：
-
-$$T_2^{\text{new}} = T_2^{\text{prev}} + \Delta t \cdot \left[ C_{\text{flux2}} \cdot G_{\text{stored}} + C_{\text{deep}} \cdot (T_1 - T_2^{\text{prev}}) \right]$$
-
-### 2.3 Force-Restore 系数
-
-**恢复系数** (Deardorff 1978; Noilhan & Planton 1989, 式24)：
-
-$$C_{\text{restore}} = \frac{2\pi}{\tau_1}$$
-
-**深层恢复系数** (Noilhan & Planton 1989, 式25)：
-
-$$C_{\text{deep}} = \frac{2\pi}{\tau_2}$$
-
-**通量系数**：
-
-$$C_{\text{flux}} = \frac{2}{\rho C \cdot d_1}, \qquad C_{\text{flux2}} = \frac{1}{\rho C \cdot d_2}$$
-
-**时间常数**：
-
-$$\tau_1 = 86400 \; \mathrm{s} \; (24 \; \mathrm{h}), \qquad \tau_2 = \tau_1 \cdot \frac{d_2}{0.5}$$
-
-带裁剪：$\tau_2 = \mathrm{clip}(\tau_2, \; \tau_1, \; 10\tau_1)$
-
-| 参数 | 符号 | 单位 | 说明 | 默认值 | 范围 |
-|-----------|--------|------|-------------|---------|-------|
-| 体积热容量 | $\rho C$ | $\mathrm{MJ/(m^3 \cdot K)}$ | 土壤储热能力 | 1.4 | [0.1, 10] |
-| 表层深度 | $d_1$ | $\mathrm{m}$ | 地表土壤层厚度 | 0.05 | [0.001, 1.0] |
-| 深层深度 | $d_2$ | $\mathrm{m}$ | 深层土壤层厚度 | 0.5 | [0.001, 5.0] |
-| 昼夜时间常数 | $\tau_1$ | $\mathrm{s}$ | 24小时周期 | 86400 | 固定值 |
-
-> **注意：** $\rho C$ 在内部转换为 $\mathrm{J/(m^3 \cdot K)}$：$\rho C_{\text{SI}} = \rho C \times 10^6$
-
-### 2.4 土壤热物性预设
-
-| 土壤类型 | $\lambda$ (W/mK) | $\rho C$ (MJ/m$^3$K) | $\alpha$ (m$^2$/s) | 反照率 | 发射率 |
-|-----------|:---:|:---:|:---|:---:|:---:|
-| 干沙 | 0.3 | 1.3 | $0.23 \times 10^{-6}$ | 0.25 | 0.95 |
-| 湿沙 | 2.5 | 2.5 | $1.00 \times 10^{-6}$ | 0.20 | 0.95 |
-| 干黏土 | 0.5 | 1.4 | $0.36 \times 10^{-6}$ | 0.20 | 0.95 |
-| 湿黏土 | 2.0 | 2.8 | $0.71 \times 10^{-6}$ | 0.15 | 0.95 |
-| 沥青/混凝土 | 1.25 | 2.15 | $0.58 \times 10^{-6}$ | 0.15 | 0.95 |
-| 自定义 | 用户定义 | 用户定义 | 用户定义 | 用户定义 | 用户定义 |
-
----
-
-## 3. 地表能量平衡
-
-### 3.1 能量平衡方程
+模型的状态变量为表层温度 $T_1$ 与深层温度 $T_2$，分别以日周期（$\tau_1 = 24\ \mathrm{h}$）和更长周期（$\tau_2$，表征年尺度深层热惯性）为特征时间尺度。每个时间步内，模型联立求解地表能量平衡方程
 
 $$R_n = H + LE + G$$
 
-| 通量 | 符号 | 单位 | 说明 |
-|------|--------|------|-------------|
-| 净辐射 | $R_n$ | $\mathrm{W/m^2}$ | 地表净辐射能量 |
-| 感热 | $H$ | $\mathrm{W/m^2}$ | 向大气的对流换热 |
-| 潜热 | $LE$ | $\mathrm{W/m^2}$ | 蒸散发能耗 |
-| 土壤热通量 | $G$ | $\mathrm{W/m^2}$ | 传入土壤的热量（余项） |
+并通过不动点迭代保证该式严格闭合。模型输入为 EPW 逐时气象记录（干球温度、相对湿度、大气压力、水平面总辐射、大气长波辐射、风速等），输出为逐时的 $T_1$、$T_2$、$R_n$、$H$、$LE$、$G$、湿度可用性因子 $\beta$、空气动力学阻力 $r_a$、土壤表面阻力 $r_s$ 以及蒸散发 $ET$。
 
-### 3.2 净短波辐射
+适用范围：
 
-$$R_{n,\text{sw}} = (1 - \alpha) \cdot \frac{GHI_{\text{raw}}}{\max(0.01, \Delta t_{\text{hours}})}$$
-
-| 参数 | 符号 | 单位 | 说明 |
-|-----------|--------|------|-------------|
-| 地表反照率 | $\alpha$ | -- | 短波反射率 |
-| 水平面总辐射 | $GHI_{\text{raw}}$ | $\mathrm{Wh/m^2}$ | 来自EPW或用户覆盖值（逐时累积量） |
-| 时间步长因子 | -- | -- | 将小时累积量转换为瞬时速率 |
-
-> **注意：** EPW 中的 $GHI_{\text{raw}}$ 值表示前一小时内的累积量。`timeStepFactor` $= 1 / \max(0.01, \Delta t_{\text{hours}})$ 将其转换为平均速率。
-
-### 3.3 净长波辐射
-
-$$R_{n,\text{lw}} = \varepsilon_s \cdot (L_{\downarrow} - \sigma T_{g,\text{K}}^4)$$
-
-$$R_n = R_{n,\text{sw}} + R_{n,\text{lw}}$$
-
-| 参数 | 符号 | 单位 | 说明 | 默认值 |
-|-----------|--------|------|-------------|---------|
-| 地表发射率 | $\varepsilon_s$ | -- | 地面长波发射率 | 0.95 |
-| 向下长波辐射 | $L_{\downarrow}$ | $\mathrm{W/m^2}$ | 来自EPW HIR或用户覆盖值 | EPW |
-| 斯特藩-玻尔兹曼常数 | $\sigma$ | $\mathrm{W/(m^2 \cdot K^4)}$ | $5.67 \times 10^{-8}$ | 固定值 |
-| 地表温度（K） | $T_{g,\text{K}}$ | $\mathrm{K}$ | $T_g + 273.15$ | -- |
-
-### 3.4 感热通量
-
-$$H = \rho C_p \cdot \frac{T_g - T_{\text{air}}}{r_a}$$
-
-$$\rho C_p = \rho_{\text{air}} \cdot 1004$$
-
-| 参数 | 符号 | 单位 | 说明 |
-|-----------|--------|------|-------------|
-| 空气密度 | $\rho_{\text{air}}$ | $\mathrm{kg/m^3}$ | 由理想气体定律计算（见第7节） |
-| 空气比热 | $C_p$ | $\mathrm{J/(kg \cdot K)}$ | 1004（定压干空气） |
-| 地表温度 | $T_g$ | $^{\circ}\mathrm{C}$ | Force-Restore 输出的 $T_1$ |
-| 空气温度 | $T_{\text{air}}$ | $^{\circ}\mathrm{C}$ | EPW干球温度或用户覆盖值 |
-| 空气动力学阻力 | $r_a$ | $\mathrm{s/m}$ | 由对数律计算（见第8节） |
+- 裸土、稀疏低植被以及均匀人工铺装（沥青、混凝土）下垫面；
+- 逐时及亚时（子步）时间尺度，模拟时长自数日至全年；
+- 作为单层地表方案与微气候、建筑能耗、室外热舒适等模型耦合的下边界模块。
 
 ---
 
-## 4. 潜热通量 (LE)
+## 2. 物理模型
 
-模块支持通过 `LatentHeatMethod` 选择三种 LE 计算方法：
+### 2.1 地表能量平衡
 
-### 4.1 方法 1: Penman-Monteith（推荐）
+$$R_n = H + LE + G$$
 
-单源（裸土/均匀表面）的 Penman-Monteith 方程：
+符号约定：$R_n$ 向下（指向地表）为正；$H$ 与 $LE$ 向上（离开地表）为正；$G$ 向下（进入土壤）为正。模型在每一子步通过迭代使该式严格成立；当潜热达到物理上限被截断时，超额能量按固定比例再分配（见 §2.5.6），从而在任何工况下都保持能量闭合。
 
-$$LE = \frac{\Delta \cdot (R_n - G) + \rho C_p \cdot VPD / r_a}{\Delta + \gamma \cdot (1 + r_s / r_a)}$$
+| 通量 | 符号 | 单位 | 含义 |
+|---|---|---|---|
+| 净辐射 | $R_n$ | $\mathrm{W/m^2}$ | 短波与长波净辐射之和 |
+| 感热通量 | $H$ | $\mathrm{W/m^2}$ | 地表与大气的湍流显热交换 |
+| 潜热通量 | $LE$ | $\mathrm{W/m^2}$ | 地表蒸散耗能 |
+| 地热通量 | $G$ | $\mathrm{W/m^2}$ | 传入土壤的热通量（能量平衡余项） |
 
-**与 G 的迭代耦合：** 由于 $G = R_n - H - LE$，$G$ 出现在等式两侧。模型进行迭代（最多5次，松弛因子0.5）：
+### 2.2 净短波辐射
 
-$$G^{\text{new}} = R_n - H - LE^{(k)}, \qquad G^{(k+1)} = 0.5 \cdot G^{(k)} + 0.5 \cdot G^{\text{new}}$$
+$$R_{n,sw} = (1 - \alpha_s)\,K^{\downarrow}, \qquad K^{\downarrow} = \frac{GHI}{\Delta t_h}$$
 
-收敛准则：$|G^{\text{new}} - G^{(k)}| < 1.0 \; \mathrm{W/m^2}$
+EPW 水平面总辐射 $GHI$ 为前一小时累积量（$\mathrm{Wh/m^2}$），除以步长小时数 $\Delta t_h$ 后得到该步内的平均辐照度 $K^{\downarrow}$（$\mathrm{W/m^2}$）。$\alpha_s$ 为地表短波反照率。
 
-| 参数 | 符号 | 单位 | 说明 | 来源 |
-|-----------|--------|------|-------------|--------|
-| 饱和水汽压曲线斜率 | $\Delta$ | $\mathrm{kPa/^{\circ}C}$ | 第6.2节 | Tetens 导数 |
-| 干湿表常数 | $\gamma$ | $\mathrm{kPa/^{\circ}C}$ | 第7节 | 由气压计算 |
-| 水汽压亏缺 | $VPD$ | $\mathrm{kPa}$ | $e_s(T_g) - e_a$ | 第6节 |
-| 土壤表面阻力 | $r_s$ | $\mathrm{s/m}$ | 第9.2节 | ISBA 模型 |
+### 2.3 净长波辐射
 
-**LE 裁剪与能量再分配：**
+$$R_{n,lw} = \varepsilon_s\left(L^{\downarrow} - \sigma T_{g,\mathrm{K}}^{4}\right)$$
 
-当 $LE$ 超过物理上限 $LE_{\text{max}}$（默认 1000 W/m$^2$）时：
+$$R_n = R_{n,sw} + R_{n,lw}$$
 
-$$LE_{\text{clipped}} = \mathrm{clip}(LE, \; 0, \; LE_{\text{max}})$$
+式中 $L^{\downarrow}$ 为大气下行长波辐射（取自 EPW 水平红外辐射字段，$\mathrm{W/m^2}$），$T_{g,\mathrm{K}} = T_g + 273.15$ 为地表绝对温度，$\sigma = 5.67\times10^{-8}\ \mathrm{W/(m^2\,K^4)}$。模型将地表视为灰体，长波吸收率等于发射率 $\varepsilon_s$。
 
-$$LE_{\text{excess}} = LE - LE_{\text{clipped}}$$
+### 2.4 感热通量
 
-多余能量按 60% 分配给 G、40% 分配给 H 进行再分配，以维持能量平衡：
+$$H = \rho_a c_p\,\frac{T_g - T_a}{r_a}$$
 
-$$G_{\text{final}} = G + 0.6 \cdot LE_{\text{excess}}, \qquad H_{\text{final}} = H + 0.4 \cdot LE_{\text{excess}}$$
+式中 $\rho_a c_p$ 为空气定压体积热容（$\rho_a$ 由理想气体定律给出，$c_p = 1004\ \mathrm{J/(kg\,K)}$），$T_g$ 即状态变量 $T_1$，$T_a$ 为空气温度，$r_a$ 为空气动力学阻力（§2.7）。
 
-### 4.2 方法 2: 简化法（向后兼容）
+### 2.5 潜热通量与蒸发模型链
 
-$$LE = \beta_{\text{moist}} \cdot \frac{\rho_{\text{air}} C_p}{\gamma} \cdot \frac{VPD}{r_a}$$
+模型提供三种潜热计算方法：Penman–Monteith 单源模型（推荐）、简化 $\beta$ 法、无潜热。三者共用同一套湿度可用性因子 $\beta$ 与能量再分配机制。
 
-对 $r_a$ 设置下限：$r_a \geq 10 \; \mathrm{s/m}$
+#### 2.5.1 Penman–Monteith 单源模型
 
-| 参数 | 符号 | 单位 | 默认值 | 范围 |
-|-----------|--------|------|---------|-------|
-| 水分可用性 | $\beta_{\text{moist}}$ | -- | 0.3 | [0, 1] |
+对裸土或均匀下垫面，单源 Penman–Monteith 方程为
 
-### 4.3 方法 3: 无潜热
+$$LE = \frac{\Delta\,(R_n - G) + \rho_a c_p\,D_g\,/\,r_a}{\Delta + \gamma\,(1 + r_s / r_a)}$$
+
+式中 $\Delta$ 为饱和水汽压曲线在地表温度处的斜率，$\gamma$ 为干湿表常数，$r_s$ 为土壤表面阻力，$D_g$ 为以地表温度定义的水汽压亏缺：
+
+$$D_g = \max\big(0,\ e_s(T_g) - e_a\big)$$
+
+由于 $G = R_n - H - LE$，$G$ 同时出现在方程两端，故可用能项 $(R_n - G)$ 与地表能量平衡迭代耦合求解（见 §4.3）。
+
+#### 2.5.2 简化 $\beta$ 法
+
+$$LE = \beta\,\frac{\rho_a c_p}{\gamma}\,\frac{D_g}{\max(r_a,\ 10\ \mathrm{s/m})}$$
+
+式中 $\beta$ 由统一的湿度参数化方案给出（§2.5.4），即简化法与 Penman–Monteith 法受同一组土壤湿度设置驱动；分母对 $r_a$ 设下限 $10\ \mathrm{s/m}$ 以避免强不稳定条件下的奇异。
+
+#### 2.5.3 无潜热
 
 $$LE = 0, \qquad \beta = 0, \qquad r_s = 0$$
 
-适用于敏感性分析和干燥表面条件。
+用于完全干燥表面或敏感性分析。
+
+#### 2.5.4 湿度可用性因子 $\beta$
+
+$$\beta = \mathrm{clip}\big(\beta^{*},\ \beta_{\min},\ 1\big)$$
+
+$\beta^{*}$ 由所选方法给出：
+
+**（a）ISBA / Noilhan 方案**
+
+$$\beta^{*} = \frac{w_g}{w_{sat}}$$
+
+**（b）直接指定**
+
+$$\beta^{*} = \beta_{\mathrm{user}}$$
+
+**（c）Kondo–Saigusa 参数化**
+
+定义归一化湿度 $r = w_g / w_{sat}$ 与 S 形函数 $S(x) = \big[1 + e^{-b\,(x - a)}\big]^{-1}$，则
+
+$$\beta^{*} = \frac{S(r) - S(0)}{S(1) - S(0)}$$
+
+该式将原始 S 形曲线两端归一：干土（$r = 0$）时 $\beta^{*} = 0$，饱和（$r = 1$）时 $\beta^{*} = 1$。阈值参数 $a$ 与陡度参数 $b$ 依土壤质地索引取值（见 §3.3）。
+
+**（d）幂律**
+
+$$\beta^{*} = \left(\frac{w_g}{w_{sat}}\right)^{n_\beta}$$
+
+当启用强制湿润表面（`ForceWetSurface`）时，优先取 $\beta = \mathrm{clip}(\beta_{\mathrm{wet}},\ \beta_{\min},\ 1)$，用于模拟降雨或灌溉后的短时湿润状态。
+
+#### 2.5.5 土壤表面阻力 $r_s$
+
+采用 ISBA 形式的指数参数化：
+
+$$r_s = \min\Big(r_{s,\max},\ r_{s,\min}\exp\big[a_s\,(1 - \beta)\big]\Big)$$
+
+边界行为：$\beta \geq 1$（饱和）时 $r_s = r_{s,\min}$；$\beta \leq 0.01$（干燥）时 $r_s = r_{s,\max}$。$r_s$ 亦可由用户直接指定，此时跳过该参数化。
+
+#### 2.5.6 潜热上限与能量再分配
+
+潜热通量受物理上限 $LE_{\max}$ 约束：
+
+$$LE_c = \min\big(LE_{\max},\ \max(0,\ LE)\big), \qquad \Delta LE = LE - LE_c$$
+
+当截断产生的超额能量 $\Delta LE > 1\ \mathrm{W/m^2}$ 时，其 40% 分配给感热，其余部分经能量平衡残差进入地热通量：
+
+$$H \leftarrow H + 0.4\,\Delta LE, \qquad G \leftarrow R_n - H - LE_c$$
+
+该机制对全部潜热方法一致适用，保证任何工况下 $R_n = H + LE + G$ 严格闭合。
+
+### 2.6 Force-Restore 土壤温度方程
+
+表层（日周期层）与深层温度分别满足
+
+$$\frac{dT_1}{dt} = \frac{2}{\rho C\, d_1}\,G - \frac{2\pi}{\tau_1}\,(T_1 - T_2)$$
+
+$$\frac{dT_2}{dt} = \frac{1}{\rho C\, d_2}\,G + \frac{2\pi}{\tau_2}\,(T_1 - T_2)$$
+
+其中恢复项系数 $2\pi/\tau_1$、$2\pi/\tau_2$ 分别对应日周期与深层慢变周期的松弛。时间常数取
+
+$$\tau_1 = 86400\ \mathrm{s}\ (24\ \mathrm{h}), \qquad \tau_2 = \mathrm{clip}\Big(\tau_1\,\frac{d_2}{0.5\ \mathrm{m}},\ \tau_1,\ 10\,\tau_1\Big)$$
+
+$\rho C$ 为土壤容积热容，由土类预设给出（§3.1）；$d_1$、$d_2$ 分别为表层与深层厚度。
+
+### 2.7 近地层阻力与稳定度修正
+
+EPW 风速为 10 m 参考高度值，经中性对数风廓线折算到测量高度 $z$：
+
+$$u(z) = u_{10}\,\frac{\ln(z / z_{0m})}{\ln(10 / z_{0m})}$$
+
+当 $z \leq 1.5\,z_{0m}$ 或 $z_{0m} \geq 10\ \mathrm{m}$ 时不作折算，直接取 $u(z) = u_{10}$；风速下限为 $0.1\ \mathrm{m/s}$。
+
+中性条件下的空气动力学阻力为
+
+$$r_a = \frac{\ln(z / z_{0m})\,\ln(z / z_{0h})}{\kappa^{2}\,u(z)}, \qquad r_a \in [r_{a,\min},\ r_{a,\max}]$$
+
+可选的稳定度修正以总体理查森数为稳定度参数：
+
+$$Ri = \frac{g\,(T_g - T_a)\,z}{(T_a + 273.15)\,u^{2}(z)}$$
+
+按 Louis (1979) 参数化修正阻力：
+
+$$f_{\mathrm{stab}} = \begin{cases}
+\big(1 + c\sqrt{-Ri}\big)^{-1}, & Ri < 0 \quad \text{（不稳定）} \\[6pt]
+1 + d\,Ri, & Ri > 0 \quad \text{（稳定）} \\[6pt]
+1, & Ri = 0 \quad \text{（中性）}
+\end{cases}
+\qquad r_a \leftarrow r_a\,f_{\mathrm{stab}}$$
+
+$r_a$ 亦可由用户直接指定，此时跳过廓线计算与稳定度修正，仅作界限裁剪。
+
+### 2.8 水汽压与热力学辅助关系
+
+饱和水汽压采用 Tetens (1930) 公式，全模型统一以 kPa 计：
+
+$$e_s(T) = 0.6108\,\exp\!\Big(\frac{17.27\,T}{T + 237.3}\Big) \quad [\mathrm{kPa}]$$
+
+饱和水汽压曲线斜率：
+
+$$\Delta(T) = \frac{4098\,e_s(T)}{(T + 237.3)^{2}} \quad [\mathrm{kPa/^{\circ}C}]$$
+
+实际水汽压与地表水汽压亏缺：
+
+$$e_a = e_s(T_a)\,\frac{RH}{100}, \qquad D_g = \max\big(0,\ e_s(T_g) - e_a\big)$$
+
+干湿表常数与空气密度（气压 $P$ 以 kPa 计，模型内部统一为 kPa 单位制）：
+
+$$\gamma = 0.665\times10^{-3}\,P \quad [\mathrm{kPa/^{\circ}C}], \qquad \rho_a = \frac{P \times 1000}{R_d\,(T_a + 273.15)} \quad [\mathrm{kg/m^3}]$$
+
+温度相关的汽化潜热：
+
+$$\lambda(T) = 2.501\times10^{6} - 2361\,T \quad [\mathrm{J/kg}]$$
+
+蒸散发换算与参考蒸散发（FAO-56 草地参考面，$r_a^{\mathrm{ref}} = 208/u$、$r_s^{\mathrm{ref}} = 70\ \mathrm{s/m}$）：
+
+$$ET = \frac{LE}{\lambda(T_a)}\times 3600 \quad [\mathrm{mm/h}], \qquad ET_{\mathrm{ref}} = \frac{1}{\lambda(T_a)}\,\frac{\Delta\,(R_n - G) + \rho_a c_p\,D_a\,/\,r_a^{\mathrm{ref}}}{\Delta + \gamma\,(1 + r_s^{\mathrm{ref}} / r_a^{\mathrm{ref}})}\times 3600 \quad [\mathrm{mm/h}]$$
+
+其中 $D_a = \max(0,\ e_s(T_a) - e_a)$，$\Delta$ 取空气温度处的斜率。
 
 ---
 
-## 5. 热力学性质
+## 3. 参数说明
 
-### 5.1 饱和水汽压 (Tetens, 1930)
+### 3.1 土壤热物性参数（`SoilThermalConfig`）
 
-$$e_s(T) = 0.6108 \cdot \exp\left(\frac{17.27 \cdot T}{T + 237.3}\right)$$
+参数应用顺序：先按土类调用预设写入整套热物性，随后用户显式输入的容积热容、反照率与发射率覆盖对应预设值；模型内部不再二次重置，保证用户输入始终生效。
 
-| 参数 | 符号 | 单位 | 说明 |
-|-----------|--------|------|-------------|
-| 温度 | $T$ | $^{\circ}\mathrm{C}$ | 空气温度或地表温度 |
-| 饱和水汽压 | $e_s(T)$ | $\mathrm{kPa}$ | 在温度 $T$ 下 |
+| 符号 | 代码字段 | 含义 | 单位 | 默认 / 来源 |
+|---|---|---|---|---|
+| $\lambda_s$ | `ThermalConductivity` | 土壤导热系数 | $\mathrm{W/(m\,K)}$ | 土类预设 |
+| $\rho C$ | `VolumetricHeatCapacity` | 容积热容 | $\mathrm{MJ/(m^3\,K)}$（内部 $\times10^{6}$ 换算为 $\mathrm{J/(m^3\,K)}$） | 土类预设 |
+| $\alpha_d$ | `ThermalDiffusivity` | 热扩散率 | $\mathrm{m^2/s}$ | 土类预设 |
+| $\alpha_s$ | `SurfaceAlbedo` | 地表短波反照率 | -- | 土类预设，用户可覆盖 |
+| $\varepsilon_s$ | `SurfaceEmissivity` | 地表长波发射率 | -- | 0.95 |
+| $d_1$ | `TopLayerDepth` | 表层厚度 | $\mathrm{m}$ | 0.05 |
+| $d_2$ | `DeepLayerDepth` | 深层厚度 | $\mathrm{m}$ | 0.5 |
+| $LE_{\max}$ | `MaxLatentHeatFlux` | 潜热通量物理上限 | $\mathrm{W/m^2}$ | 1000 |
+| $N_{\mathrm{sub}}$ | `SubStepsPerHour` | 每小时子步数 | -- | 10 |
+| $\mathrm{tol}$ | `EnergyBalanceTolerance` | 能量平衡迭代收敛容差 | $\mathrm{W/m^2}$ | 0.1 |
+| -- | `MaxIterations` | 单个子步的最大迭代次数 | -- | 20 |
+| $T_1(0)$ | `InitialSurfaceTemperature` | 表层温度初值 | $^{\circ}\mathrm{C}$ | 缺省取首小时气温 |
+| $T_2(0)$ | `InitialDeepTemperature` | 深层温度初值 | $^{\circ}\mathrm{C}$ | 缺省取年均温或首小时气温 |
 
-### 5.2 饱和水汽压曲线斜率
+土类热物性预设（典型值，参考 Campbell (1985) 及工程传热文献）：
 
-$$\Delta(T) = \frac{4098 \cdot e_s(T)}{(T + 237.3)^2}$$
+| 土类 | $\lambda_s$ [W/(m·K)] | $\rho C$ [MJ/(m³·K)] | $\alpha_d$ [m²/s] | $\alpha_s$ | $\varepsilon_s$ |
+|---|:---:|:---:|:---:|:---:|:---:|
+| 干砂 | 0.3 | 1.3 | $0.23\times10^{-6}$ | 0.25 | 0.95 |
+| 湿砂 | 2.5 | 2.5 | $1.00\times10^{-6}$ | 0.20 | 0.95 |
+| 干黏土 | 0.5 | 1.4 | $0.36\times10^{-6}$ | 0.20 | 0.95 |
+| 湿黏土 | 2.0 | 2.8 | $0.71\times10^{-6}$ | 0.15 | 0.95 |
+| 沥青混凝土 | 1.25 | 2.15 | $0.58\times10^{-6}$ | 0.15 | 0.95 |
 
-### 5.3 实际水汽压
+注：Force-Restore 时间积分中直接参与的物性为 $\rho C$、$d_1$、$d_2$；$\lambda_s$ 与 $\alpha_d$ 作为土类参考属性保留。
 
-由相对湿度计算：
+### 3.2 表层空气动力学参数（`SoilSurfaceConfig`）
 
-$$e_a = e_s(T_{\text{air}}) \cdot \frac{RH}{100}$$
+| 符号 | 代码字段 | 含义 | 单位 | 默认 |
+|---|---|---|---|---|
+| $z$ | `WindMeasurementHeight` | 风速测量高度 | $\mathrm{m}$ | 2.0 |
+| $z_{0m}$ | `MomentumRoughnessLength` | 动量粗糙度 | $\mathrm{m}$ | 0.001 |
+| $z_{0h}$ | `ScalarRoughnessLength` | 热量/水汽标量粗糙度 | $\mathrm{m}$ | $10^{-4}$ |
+| $\kappa$ | `KarmanConstant` | 冯·卡门常数 | -- | 0.41 |
+| $r_a$ | `AerodynamicResistance` | 用户直接指定的阻力（$>0$ 时生效） | $\mathrm{s/m}$ | $-1$（不生效） |
+| -- | `UseStabilityCorrection` | 启用稳定度修正 | -- | false |
+| $c,\ d$ | `StabilityC` / `StabilityD` | Louis 修正系数 | -- | 5.0 / 5.0 |
+| $r_{a,\min}$ | `MinAerodynamicResistance` | 阻力下限 | $\mathrm{s/m}$ | 10 |
+| $r_{a,\max}$ | `MaxAerodynamicResistance` | 阻力上限 | $\mathrm{s/m}$ | 500 |
 
-由 RH 覆盖值计算（当用户提供自定义 RH 时）：
+### 3.3 土壤湿度参数（`SoilMoistureConfig`）
 
-$$e_a = e_s(T_{\text{air}}^{\text{override}}) \cdot \frac{RH^{\text{override}}}{100}$$
+| 符号 | 代码字段 | 含义 | 单位 | 默认 |
+|---|---|---|---|---|
+| -- | `BetaMethod` | $\beta$ 方案选择 | -- | Noilhan |
+| $w_g$ | `SurfaceSoilMoisture` | 表层体积含水率 | $\mathrm{m^3/m^3}$ | 0.25 |
+| $w_{sat}$ | `FieldCapacity` | 饱和/田间持水量 | $\mathrm{m^3/m^3}$ | 0.35 |
+| $\beta_{\mathrm{user}}$ | `DirectBeta` | 直接指定的 $\beta$ | -- | 0.5 |
+| -- | `SoilTextureIndex` | 质地索引（1=砂土 … 5=黏土） | -- | 3 |
+| $n_\beta$ | `BetaExponent` | 幂律指数 | -- | 1.0 |
+| $\beta_{\min}$ | `BetaMin` | $\beta$ 下限 | -- | 0.05 |
+| $r_{s,\min}$ | `MinSoilResistance` | 湿润土壤表面阻力 | $\mathrm{s/m}$ | 50 |
+| $r_{s,\max}$ | `MaxSoilResistance` | 干燥土壤表面阻力 | $\mathrm{s/m}$ | 500 |
+| $a_s$ | `BetaSensitivityIndex` | 阻力对 $\beta$ 的敏感指数 | -- | 5.0 |
+| $r_s$ | `SoilSurfaceResistance` | 用户直接指定的土壤阻力（$>0$ 时生效） | $\mathrm{s/m}$ | $-1$（不生效） |
+| -- | `ForceWetSurface` / `ForcedWetBeta` | 强制湿润表面及其 $\beta$ | -- | false / 1.0 |
 
-| 参数 | 符号 | 单位 | 说明 | 来源 |
-|-----------|--------|------|-------------|--------|
-| 相对湿度 | $RH$ | % | 来自EPW或用户覆盖值 | EPW 第9字段或 `RH` 输入 |
+Kondo–Saigusa 方案的质地参数：
 
-### 5.4 水汽压亏缺 (VPD)
-
-$$VPD = \max(0, \; e_s(T_g) - e_a)$$
-
-### 5.5 温度修正的汽化潜热
-
-$$\lambda(T) = 2.501 \times 10^6 - 2361 \cdot T$$
-
-| 参数 | 符号 | 单位 | 说明 |
-|-----------|--------|------|-------------|
-| 汽化潜热 | $\lambda$ | $\mathrm{J/kg}$ | 温度相关 |
-
----
-
-## 6. 空气密度与干湿表常数
-
-### 6.1 空气密度（理想气体定律）
-
-$$\rho_{\text{air}} = \frac{P_a \times 1000}{R_d \cdot (T_{\text{air}} + 273.15)}$$
-
-| 参数 | 符号 | 单位 | 数值 | 说明 |
-|-----------|--------|------|-------|-------------|
-| 大气压力 | $P_a$ | $\mathrm{kPa}$ | EPW 或 101.325 | 站点气压 |
-| 干空气气体常数 | $R_d$ | $\mathrm{J/(kg \cdot K)}$ | 287.05 | 固定值 |
-| 空气温度 | $T_{\text{air}}$ | $^{\circ}\mathrm{C}$ | EPW 或覆盖值 | -- |
-
-### 6.2 干湿表常数
-
-$$\gamma = 0.665 \times 10^{-3} \cdot P_a$$
-
-| 参数 | 符号 | 单位 | 说明 |
-|-----------|--------|------|-------------|
-| 干湿表常数 | $\gamma$ | $\mathrm{kPa/^{\circ}C}$ | 气压的函数 |
-
-### 6.3 大气压力回退
-
-当 EPW 气压缺失（标记为 9999 或 < 10 kPa）时：
-
-$$P_a = 101.325 \; \mathrm{kPa} \quad \text{（标准海平面气压）}$$
-
----
-
-## 7. 空气动力学阻力
-
-### 7.1 对数律阻力
-
-$$r_a = \frac{\ln(z/z_{0m}) \cdot \ln(z/z_{0h})}{k^2 \cdot u}$$
-
-| 参数 | 符号 | 单位 | 默认值 | 范围 | 说明 |
-|-----------|--------|------|---------|-------|-------------|
-| 风速测量高度 | $z$ | $\mathrm{m}$ | 2.0 | [0.1, 100] | 风速测量高度 |
-| 动量粗糙长度 | $z_{0m}$ | $\mathrm{m}$ | 0.001 | [$10^{-6}$, 10] | 裸土: 0.001; 短草: 0.01; 城市: 0.1-1.0 |
-| 标量粗糙长度 | $z_{0h}$ | $\mathrm{m}$ | 0.0001 | [$10^{-7}$, 1] | 通常取 $z_{0m}/10$ |
-| 冯·卡门常数 | $k$ | -- | 0.41 | [0.3, 0.5] | 普适常数 |
-| 风速 | $u$ | $\mathrm{m/s}$ | EPW 或覆盖值 | $\geq 0.1$ | 裁剪至最小 0.1 m/s |
-
-### 7.2 理查森数（大气稳定度）
-
-$$Ri = \frac{g \cdot (T_g - T_{\text{air}}) \cdot z}{(T_{\text{air}} + 273.15) \cdot u^2}$$
-
-| 参数 | 符号 | 单位 | 数值 | 说明 |
-|-----------|--------|------|-------|-------------|
-| 重力加速度 | $g$ | $\mathrm{m/s^2}$ | 9.81 | 固定值 |
-
-### 7.3 Louis (1979) 稳定度修正
-
-$$f_{\text{stab}} = \begin{cases}
-\displaystyle\frac{1}{1 + c \cdot \sqrt{-Ri}} & Ri < 0 \quad \text{（不稳定）} \\[12pt]
-1 + d \cdot Ri & Ri > 0 \quad \text{（稳定）} \\[12pt]
-1 & Ri = 0 \quad \text{（中性）}
-\end{cases}$$
-
-修正后的阻力：$r_a^{\text{corr}} = r_a \cdot f_{\text{stab}}$
-
-| 参数 | 符号 | 默认值 | 说明 |
-|-----------|--------|---------|-------------|
-| 稳定度参数 c | $c$ | 5.0 | Louis (1979) 系数 |
-| 稳定度参数 d | $d$ | 5.0 | Louis (1979) 系数 |
-
-### 7.4 阻力裁剪
-
-$$r_a = \mathrm{clip}(r_a, \; r_a^{\text{min}}, \; r_a^{\text{max}})$$
-
-| 参数 | 符号 | 单位 | 默认值 | 范围 |
-|-----------|--------|------|---------|-------|
-| 最小阻力 | $r_a^{\text{min}}$ | $\mathrm{s/m}$ | 10 | [1, $r_a^{\text{max}}$-1] |
-| 最大阻力 | $r_a^{\text{max}}$ | $\mathrm{s/m}$ | 500 | [50, 5000] |
-
----
-
-## 8. 土壤水分可用性 ($\beta$ 因子)
-
-### 8.1 Beta 计算方法
-
-通过 `BetaMethod` 可选择四种方法：
-
-**方法 0: Noilhan & Planton (ISBA)**
-
-$$\beta = \frac{w_g}{w_{\text{sat}}}$$
-
-**方法 1: 直接法（用户指定）**
-
-$$\beta = \beta_{\text{direct}}$$
-
-**方法 2: Kondo & Saigusa (1994)**
-
-$$\beta = \frac{1}{1 + \exp\left[-b \cdot \left(\frac{w_g}{w_{\text{sat}}} - a\right)\right]}$$
-
-| 质地索引 | 土壤类型 | $a$ (阈值) | $b$ (陡度) |
+| 质地索引 | 土壤类型 | $a$（阈值） | $b$（陡度） |
 |:---:|:---:|:---:|:---:|
-| 1 | 沙土 | 0.10 | 4.0 |
-| 2 | 壤质沙土 | 0.15 | 3.5 |
+| 1 | 砂土 | 0.10 | 4.0 |
+| 2 | 壤质砂土 | 0.15 | 3.5 |
 | 3 | 壤土 | 0.20 | 3.0 |
 | 4 | 粉砂壤土 | 0.25 | 2.5 |
 | 5 | 黏土 | 0.30 | 2.0 |
 
-**方法 3: 幂律**
+---
 
-$$\beta = \left(\frac{w_g}{w_{\text{sat}}}\right)^{b_{\text{exp}}}$$
+## 4. 数值实现
 
-| 参数 | 符号 | 单位 | 默认值 | 范围 | 说明 |
-|-----------|--------|------|---------|-------|-------------|
-| 表层土壤含水量 | $w_g$ | $\mathrm{m^3/m^3}$ | 0.25 | [0, 0.8] | 体积土壤含水量 |
-| 田间持水量 | $w_{\text{sat}}$ | $\mathrm{m^3/m^3}$ | 0.35 | [0.01, 0.9] | 饱和含水量/田间持水量 |
-| Beta 指数 | $b_{\text{exp}}$ | -- | 1.0 | [0.1, 5.0] | 幂律指数 |
-| 最小 beta | $\beta_{\text{min}}$ | -- | 0.05 | [0, 1] | 下限 |
+### 4.1 时间离散与子步
 
-Beta 始终经过裁剪：$\beta = \mathrm{clip}(\beta, \; \beta_{\text{min}}, \; 1.0)$
+每个 EPW 时间步（$\Delta t_h$ 小时）等分为 $N_{\mathrm{sub}} = 10$ 个子步，子步长 $\Delta t = 3600\,\Delta t_h / N_{\mathrm{sub}}$ 秒。子步划分使表层热惯性 $\rho C\,d_1$ 与小时尺度强迫的时间尺度相匹配，抑制显式积分的数值振荡。
 
-### 8.2 土壤表面阻力 (ISBA 模型)
+### 4.2 表层温度迭代
 
-$$r_s = r_s^{\text{min}} \cdot \exp\left[a_{\text{sens}} \cdot (1 - \beta)\right]$$
+每个子步内对 $T_1$ 作不动点迭代：以当前猜测值 $T_1^{\mathrm{guess}}$ 计算地表通量组（§2），按 Force-Restore 方程推进得到 $T_1^{\mathrm{new}}$。收敛判据以热通量残差表示：
 
-边界条件：
-- 当 $\beta \geq 1.0$：$r_s = r_s^{\text{min}}$（饱和，最小阻力）
-- 当 $\beta \leq 0.01$：$r_s = r_s^{\text{max}}$（干燥，最大阻力）
+$$\mathrm{Res} = \big|T_1^{\mathrm{new}} - T_1^{\mathrm{guess}}\big|\,\frac{\rho C\, d_1}{\Delta t} \;<\; \max\big(\mathrm{tol},\ 10^{-6}\big) \quad [\mathrm{W/m^2}]$$
 
-| 参数 | 符号 | 单位 | 默认值 | 范围 | 说明 |
-|-----------|--------|------|---------|-------|-------------|
-| 最小土壤阻力 | $r_s^{\text{min}}$ | $\mathrm{s/m}$ | 50 | [10, 1000] | 湿润土壤表面阻力 |
-| 最大土壤阻力 | $r_s^{\text{max}}$ | $\mathrm{s/m}$ | 500 | [$r_s^{\text{min}}$+10, 10000] | 干燥土壤表面阻力 |
-| Beta 敏感度 | $a_{\text{sens}}$ | -- | 5.0 | -- | ISBA 敏感度指数 |
+未收敛时按松弛因子 0.5 更新猜测值：$T_1^{\mathrm{guess}} \leftarrow 0.5\,(T_1^{\mathrm{guess}} + T_1^{\mathrm{new}})$；单个子步最多迭代 20 次。该松弛有效阻尼长波辐射 $\sigma T_g^4$ 反馈引起的振荡。
+
+### 4.3 Penman–Monteith 与地热通量的耦合迭代
+
+选用 Penman–Monteith 方法时，$LE$ 依赖于 $G$（可用能 $R_n - G$），而 $G$ 又是能量平衡余项，二者在子步内嵌套迭代：以前一子步的 $G$ 为初值，迭代
+
+$$G^{\mathrm{new}} = R_n - H - LE^{(k)}, \qquad G^{(k+1)} = 0.5\,\big(G^{(k)} + G^{\mathrm{new}}\big)$$
+
+当 $|G^{\mathrm{new}} - G^{(k)}| < 1\ \mathrm{W/m^2}$ 时收敛，最多迭代 5 次。
+
+### 4.4 深层温度更新与输出平均
+
+子步内 $T_1$ 收敛后，深层温度按下式显式推进：
+
+$$T_2 \leftarrow T_2 + \Delta t\,\Big[\frac{G}{\rho C\, d_2} + \frac{2\pi}{\tau_2}\,(T_1 - T_2)\Big]$$
+
+逐子步收敛后的通量（$R_n$、$H$、$LE$、$G$、$\beta$、$r_a$、$r_s$）累加并除以 $N_{\mathrm{sub}}$，得到对应整个 EPW 时间步的平均输出。
+
+### 4.5 初始化
+
+$$T_1(0) = \text{用户指定值，缺省取首小时气温}; \qquad T_2(0) = \text{用户指定值，缺省取年平均气温，再缺省取首小时气温}$$
+
+### 4.6 稳定性与界限
+
+- 风速下限 $0.1\ \mathrm{m/s}$，$r_a$ 裁剪至 $[10,\ 500]\ \mathrm{s/m}$，$r_s$ 裁剪至 $[r_{s,\min},\ r_{s,\max}]$；
+- $\beta$ 裁剪至 $[\beta_{\min},\ 1]$；$LE$ 非负且不超过 $LE_{\max}$；
+- $\tau_2$ 裁剪至 $[\tau_1,\ 10\tau_1]$；$d_1$、$d_2$ 下限 $10^{-3}\ \mathrm{m}$；
+- 收敛容差下限 $10^{-6}\ \mathrm{W/m^2}$，防止病态容差。
 
 ---
 
-## 9. 蒸散发转换
+## 5. 输入数据链与预处理
 
-### 9.1 LE 转 ET
+### 5.1 数据链概览
 
-由潜热通量计算逐时蒸散发量：
+EPW 逐时气象 → 预处理（单位换算、缺失回退、覆盖输入）→ 近地层阻力与稳定度 → 地表能量平衡迭代 → $T_1$ / $T_2$ 推进 → 输出 $G$、地表温度、感热/潜热、蒸散发。
 
-$$ET = \frac{LE}{\lambda(T_{\text{air}})} \times 3600 \quad [\mathrm{mm/h}]$$
+### 5.2 EPW 气象输入
 
-### 9.2 参考 ET（FAO-56 Penman-Monteith 草地）
+模型读取 EPW 逐时记录中的：干球温度、相对湿度、大气压力、水平面总辐射（GHI）、水平红外辐射（下行长波）、风速。其中 GHI 与水平红外辐射为小时累积量（$\mathrm{Wh/m^2}$），按 $\Delta t_h$ 折算为平均辐照度（$\mathrm{W/m^2}$）；气压小于 $10\ \mathrm{kPa}$ 视为缺失，回退取标准海平面气压 $101.325\ \mathrm{kPa}$。
 
-参考蒸散发计算采用 FAO-56 标准参数，对应假想的草地参考表面（$h = 0.12$ m）：
+### 5.3 风速高度订正
 
-$$ET_{\text{ref}} = \frac{1}{\lambda(T_{\text{air}})} \cdot \frac{\Delta \cdot (R_n - G) + \rho C_p \cdot VPD / r_a^{\text{grass}}}{\Delta + \gamma \cdot (1 + r_s^{\text{grass}} / r_a^{\text{grass}})} \times 3600 \quad [\mathrm{mm/h}]$$
+EPW 风速视为 10 m 参考高度值，经 §2.7 的中性对数廓线折算到测量高度 $z$（粗糙度 $z_{0m}$），再代入阻力公式。气象要素覆盖输入（气温、相对湿度、风速、GHI、下行长波）在预处理阶段生效，与 EPW 字段走同一计算路径；覆盖气温时建议同步覆盖相对湿度，以保持温度–湿度–水汽压之间的物理一致性。
 
-固定参考参数：
+### 5.4 模型输出
 
-| 参数 | 数值 | 说明 |
-|-----------|-------|-------------|
-| $r_a^{\text{grass}}$ | $208 / u$ | 草地空气动力学阻力 [s/m] |
-| $r_s^{\text{grass}}$ | 70 | 草地整体表面阻力 [s/m] |
+逐时输出：地表温度 $T_1$、深层温度 $T_2$、净辐射 $R_n$、感热 $H$、潜热 $LE$、地热通量 $G$（四者满足 $R_n = H + LE + G$ 闭合）、湿度可用性因子 $\beta$、空气动力学阻力 $r_a$、土壤表面阻力 $r_s$、蒸散发 $ET$ 与 FAO-56 参考蒸散发 $ET_{\mathrm{ref}}$。
 
 ---
 
-## 10. 空间辐射修正（仅空间模拟器）
+## 6. 局限性与适用条件
 
-空间模拟器利用天空视角系数（SVF）、有效 DNI 暴露因子和周围表面属性进行逐点辐射修正。
-
-### 10.1 修正短波辐射 (GHI)
-
-$$GHI_{\text{actual}} = DHI_{\text{eff}} + DNI \cdot \sin(\alpha) \cdot f_{\text{DNI}} + \rho_{\text{sur}} \cdot GHI_{\text{surround}} \cdot (1 - SVF)$$
-
-**增强版（2026-06-16）：分解视角因子的有效漫射辐射**
-
-漫射辐射项现使用分解视角因子精确处理树冠层和半透明材料：
-
-$$DHI_{\text{eff}} = DHI \cdot \left( SVF + TVF \cdot e^{-k_c \cdot \text{LAD} \cdot l} + TRVF \cdot \tau \right)$$
-
-其中：
-- $TVF$：树木视角因子——被树木细节网格遮挡的天空半球比例
-- $TRVF$：半透明视角因子——被半透明遮阳网格遮挡的比例
-- $SVF$：天空视角因子（不变）——可见天空比例
-- $e^{-k_c \cdot \text{LAD} \cdot l}$：Beer-Lambert 树冠透射因子
-- $\tau$：半透明遮阳材料短波透射率
-- $l$：特征树冠厚度 [m]，由 TreeCanopyMeshes 包围盒 Z 轴范围计算
-
-**守恒关系：** $SVF + TVF + TRVF + OVF_{\text{opaque}} = 1.0$（上半球）
-
-**注意：** $OVF_{\text{opaque}}$（不透光障碍物视角因子）为被不透光物体遮挡的剩余比例（此前包含所有障碍物类型）。
-
-其中：
-
-$$GHI_{\text{surround}} = DHI + DNI \cdot \sin(\alpha)$$
-
-**有效 DNI 暴露因子 $f_{\text{DNI}}$（增强版，2026-06-15）：**
-
-替代原有的二值暴露因子 $f_{\text{exp}}$（仅判断遮挡/未遮挡），引入有效 DNI 暴露因子 $f_{\text{DNI}}$，支持三种障碍物类型的差异化透射处理。**物理修正（2026-06-15）**：当射线同时穿过多种（或多个同类）非 Opaque 障碍物时，各项透射率**相乘**，而非仅取从太阳方向最近的一个。
-
-**核心物理逻辑（修正后）：**
-
-1. **Opaque 绝对优先**：射线路径上任何 Opaque 交点 → DNI = 0（完全阻挡）
-2. **Tree 透射**：命中任何 TreeDetail → 使用总冠层路径长度计算 Beer-Lambert 透射
-3. **Translucent 透射**：命中每个 TranslucentShade Mesh → 各自乘以 $\tau$（多个相乘）
-4. **乘积法则**：所有非 Opaque 透射率相乘，结果 clamp 到 [0, 1]
-
-| 击中类型 | DNI 贡献 | 物理含义 |
-|:---:|:---:|:---|
-| 无遮挡 | 1.0 | 全额直接辐射 |
-| 不透光物体 (Opaque) | 0.0 | 完全阻挡，其后方 Tree/Translucent 均处于阴影中 |
-| 树木细节模型 (Tree) | $\exp(-k \cdot \text{LAD} \cdot s)$ | Beer-Lambert 冠层透射（路径长度可跨多个树冠累加） |
-| 半透明遮阳构件 (Translucent) | $\tau$ | 固定透射率（每个相交 Mesh 独立贡献，多个相乘） |
-
-**多障碍物 DNI 透射（2026-06-15 物理修正）：**
-
-当射线同时穿过多种（或多个同类）非 Opaque 障碍物时，总 DNI 透射率为各障碍物透射率的**乘积**：
-
-$$T_{\text{total}} = T_{\text{tree}} \times T_{\text{translucent,1}} \times T_{\text{translucent,2}} \times \cdots$$
-
-其中 $T_{\text{tree}} = \exp(-k \cdot \text{LAD} \cdot s_{\text{total}})$ 为穿过所有树冠的总透射率，$T_{\text{translucent},i} = \tau$ 为第 $i$ 个半透明遮阳构件的透射率。
-
-**示例：** 光线先穿过树冠（透射率 0.6），再穿过两个半透明遮阳板（透射率各 0.5）：
-
-$$T_{\text{total}} = 0.6 \times 0.5 \times 0.5 = 0.15$$
-
-植被冠层透射方程（Beer-Lambert 定律）：
-
-$$I_{\text{transmitted}} = I_{\text{DN}} \cdot \exp(-k \cdot \text{LAD} \cdot s)$$
-
-其中：
-- $s$：光线穿过所有树木冠层的总几何路径长度 [m]（各冠层路径长度累加）
-- $k$：消光系数 [-]，默认 0.5，典型范围 0.5–0.8（阔叶）、0.3–0.5（针叶）
-- $\text{LAD}$：叶面积密度 [m²/m³]，默认 1.0，典型范围 0.5–8.0
-- $\tau$：遮阳构件透射率 [-]，默认 0.05
-
-**计算流程（SpatialSoilThermalSimulator.cs）：**
-
-1. 从**独立 ObsSet 输入端**（索引 2）读取 ObstacleSet；若未连接，回退到 GroundSet.ObstacleSet（空默认值）
-2. 组装 SVF 专用 Mesh 列表（Opaque + TreeDetail + TranslucentShade，**不含 TreeCanopy**）用于 SVF 计算；TreeCanopy 仅用于 DNI 的 Beer-Lambert 路径长度
-3. 对每个时刻、每个地面点，调用 `CalculateDNIExposureFactorsBatch()` 计算 $f_{\text{DNI}}$（内部使用 `CalculateRayDNITransmission`，多障碍物透射率相乘）
-4. 将 $f_{\text{DNI}}$ 代入短波辐射修正公式计算 $GHI_{\text{actual}}$
-5. 修正后的 $GHI_{\text{actual}}$ 作为输入驱动 Force-Restore + Penman-Monteith 模拟
-
-### 10.2 修正长波辐射
-
-$$L_{\downarrow}^{\text{actual}} = L_{\text{sky}} \cdot SVF + \varepsilon_{\text{sur}} \cdot \sigma \cdot T_{\text{sur,K}}^4 \cdot (1 - SVF)$$
-
-**注意：** 周围长波项使用 $(1 - SVF)$，包含所有非天空方向（不透光障碍物、树木和半透明材料）。这在物理上是正确的，因为所有非天空表面都对地面接收到的周围长波辐射有贡献。
-
-其中：
-
-$$L_{\text{sky}} = HIR_{\text{EPW}} \cdot SVF$$
-
-| 参数 | 符号 | 单位 | 默认值 | 说明 |
-|-----------|--------|------|---------|-------------|
-| 天空视角系数 | $SVF$ | -- | 1.0（无障碍物） | [0, 1]；可见天空半球的比例 |
-| 有效 DNI 暴露因子 | $f_{\text{DNI}}$ | -- | -- | [0, 1]；综合暴露与透射的 DNI 有效因子 |
-| 太阳暴露因子 | $f_{\text{exp}}$ | -- | -- | [0, 1]；二值：太阳直射未被遮挡的比例（遗留字段） |
-| 太阳高度角 | $\alpha$ | rad | -- | 由 SPA 太阳位置计算 |
-| 周围反射率 | $\rho_{\text{sur}}$ | -- | 0.2 | 周围表面短波反射率 |
-| 周围发射率 | $\varepsilon_{\text{sur}}$ | -- | 0.95 | 周围表面长波发射率 |
-| 周围温度 | $T_{\text{sur}}$ | $^{\circ}\mathrm{C}$ | $T_{\text{air}}$ | 周围表面温度（用户覆盖值或 EPW 空气温度） |
+1. **集总双层结构**：Force-Restore 为两层集总参数化，不能解析土壤内部的连续温度剖面；需要精细剖面或多层热传导的场合应使用一维多层土壤模型。
+2. **单源假设**：Penman–Monteith 按单层均匀表面（裸土/均一铺装）处理；植被覆盖、冠层分层或复合下垫面需采用多层或多源模型。
+3. **土壤湿度为外部给定**：$w_g$ 不参与土壤水收支的时间积分，降雨、灌溉与干燥过程需由外部提供时间序列或常值。
+4. **长波简化**：地表按灰体处理，大气发射率的影响并入 EPW 下行长波输入；复杂几何（天空可视因子、周边表面）引起的长波重分配不在本模块内。
+5. **湍流参数化**：稳定度修正为基于总体理查森数的体参数化（Louis 1979），在强稳定、极低风速或高粗糙下垫面条件下精度有限。
+6. **不考虑的过程**：雪盖、冻土相变、水平平流与侧向热传导、土壤水的垂直运移均不包含。
+7. **数值保护的意义**：$LE_{\max}$ 与能量再分配是数值保护机制，触发时保持能量闭合，但意味着该时步的潜热受人为上限约束，解释结果时应予以注意。
 
 ---
 
-## 11. 输入/输出端口
+## 7. 参考文献
 
-### 11.1 土壤热设置组件
-
-| 端口 | 名称 | 类型 | 必填 | 说明 |
-|------|------|------|----------|-------------|
-| 0 | `SoilType` | Integer | 否 | 0=干沙, 1=湿沙, 2=干黏土, 3=湿黏土, 4=沥青, 5=自定义 |
-| 1 | `rhoCp` | Number | 否 | 体积热容量 [MJ/(m$^3$K)] |
-| 2 | `alb` | Number | 否 | 短波反照率 [--] |
-| 3 | `emiss` | Number | 否 | 长波发射率 [--] |
-| 4 | `LeMethod` | Integer | 否 | 0=简化法, 1=PenmanMonteith, 2=无潜热 |
-| 5 | `leMax` | Number | 否 | 最大潜热通量 [W/m$^2$] |
-| 6 | `sub` | Integer | 否 | 每小时子步数 |
-| 7 | `AirTemp` | Tree | 否 | 空气温度覆盖值（单值/逐点/时间序列/逐点时间序列） |
-| 8 | `RH` | Tree | 否 | 相对湿度覆盖值（与 AirTemp 相同的多模式结构） |
-
-### 11.2 土壤表面设置组件
-
-| 端口 | 名称 | 类型 | 必填 | 说明 |
-|------|------|------|----------|-------------|
-| 0 | `z_obs` | Number | 否 | 风速测量高度 [m]（默认 2.0） |
-| 1 | `z0m` | Number | 否 | 动量粗糙长度 [m]（默认 0.001） |
-| 2 | `z0h` | Number | 否 | 标量粗糙长度 [m]（默认 0.0001） |
-| 3 | `k` | Number | 否 | 冯·卡门常数（默认 0.41） |
-| 4 | `Ra` | Number | 否 | 直接空气动力学阻力覆盖值 [s/m] |
-| 5 | `RaMax` | Number | 否 | 最大空气动力学阻力 [s/m] |
-| 6 | `RaMin` | Number | 否 | 最小空气动力学阻力 [s/m] |
-| 7 | `Stab` | Boolean | 否 | 启用 Louis (1979) 稳定度修正 |
-| 8 | `Wind` | Tree | 否 | 风速覆盖值（多模式，封装在 SoilSurSet 中） |
-
-### 11.3 土壤水分设置组件
-
-| 端口 | 名称 | 类型 | 必填 | 说明 |
-|------|------|------|----------|-------------|
-| 0 | `betaM` | Integer | 否 | 0=Noilhan, 1=直接法, 2=KondoSaigusa, 3=幂律 |
-| 1 | `wg` | Number | 否 | 表层土壤含水量 [m$^3$/m$^3$] |
-| 2 | `wsat` | Number | 否 | 田间持水量 [m$^3$/m$^3$] |
-| 3 | `beta` | Number | 否 | 直接 beta 值（当 betaM=1 时） |
-| 4 | `idx` | Integer | 否 | 土壤质地索引 1-5（当 betaM=2 时） |
-| 5 | `bExp` | Number | 否 | 幂律指数（当 betaM=3 时） |
-| 6 | `rsMin` | Number | 否 | 最小土壤阻力 [s/m] |
-| 7 | `rsMax` | Number | 否 | 最大土壤阻力 [s/m] |
-| 8 | `Rs` | Number | 否 | 直接土壤阻力覆盖值 [s/m] |
-| 9 | `wet` | Boolean | 否 | 强制湿润表面 |
-
-### 11.4 地面表面设置组件（仅空间模式）
-
-**变更（2026-06-15）：** ObsSet 输入端已从此组件移除。障碍物数据请直接连接至 SpatialSoilThermalSimulator 组件的 ObsSet 输入端（索引 2）。
-
-| 端口 | 名称 | 类型 | 必填 | 说明 |
-|------|------|------|----------|-------------|
-| 0 | `GSurf` | Brep | **是** | 地面表面几何体 |
-| 1 | `Res` | Number | 否 | 网格分辨率 [m] |
-| 2 | `d1` | Number | 否 | 表层深度 [m] |
-| 3 | `d2` | Number | 否 | 深层深度 [m] |
-| 4 | `HExp` | Number | 否 | 暴露追踪高度 [m] |
-| 5 | `SVFN` | Integer | 否 | SVF 采样数 |
-| 6 | `RhoSur` | Number | 否 | 周围短波反射率 |
-| 7 | `EpsSur` | Number | 否 | 周围长波发射率 |
-
-### 11.5 SpatialSoilThermalSimulator 组件输入（仅空间模式）
-
-**变更（2026-06-15）：** 新增独立 ObsSet 输入端（索引 2），GroundSet 中不再包含 ObsSet。所有后续输入端索引依次顺延。
-
-| 索引 | 名称 | 类型 | 必填 | 说明 |
-|------|------|------|------|-------------|
-| 0 | `EPW` | Text | **是** | EPW 气象文件路径 |
-| 1 | `GroundSet` | Generic | **是** | 地面表面配置（来自 Ground Surface Settings） |
-| 2 | `ObsSet` | Generic | 否 | **新增（2026-06-15）**：分类障碍物设置集（ObstacleSet），独立输入。仅接受 ObstacleSet 类型。SVF 计算使用 Opaque + TreeDetail + TranslucentShade；TreeCanopy 不参与 SVF（仅用于 DNI 路径长度） |
-| 3 | `SoilThermSet` | Generic | **是** | 土壤热配置 |
-| 4 | `SoilSurSet` | Generic | 否 | 土壤表面配置 |
-| 5 | `SoilMoistSet` | Generic | 否 | 土壤水分配置 |
-| 6 | `T_sur` | Number | 否 | 周围表面温度 [°C] |
-| 7 | `TimeSet` | Generic | 否 | 时间范围配置 |
-| 8 | `PreHeat` | Integer | 否 | 预热时长 [h] |
-| 9 | `Folder` | Text | **是** | 输出文件夹路径 |
-| 10 | `Run` | Boolean | **是** | 运行开关 |
-
----
-
-## 12. 温度与湿度之间的物理一致性
-
-当覆盖空气温度而不调整相对湿度时，温度 ($T_{\text{air}}$)、相对湿度 ($RH$) 与实际水汽压 ($e_a$) 之间的物理一致性可能被破坏，因为：
-
-$$e_a = e_s(T_{\text{air}}) \cdot \frac{RH}{100}$$
-
-如果 $T_{\text{air}}$ 改变而 $RH$ 保持不变，$e_a$ 会以非物理的方式变化。为保持一致性，每当覆盖 `AirTemp` 时，应同时提供自定义 `RH` 输入（土壤热设置的第8端口）：
-
-$$RH^{\text{new}} = \frac{e_s(T_{\text{air}}^{\text{original}})}{e_s(T_{\text{air}}^{\text{override}})} \cdot RH^{\text{original}} \cdot 100 \quad \text{（以保持 } e_a \text{ 不变）}$$
-
-`RH` 输入支持与 `AirTemp` 相同的多模式结构：单值、逐点常数、时间序列、或逐点时间序列。
-
----
-
-## 13. 数值实现细节
-
-### 13.1 子步进与迭代
-
-| 参数 | 默认值 | 范围 | 说明 |
-|-----------|---------|-------|-------------|
-| SubStepsPerHour | 10 | [1, 60] | 每小时内的子步数 |
-| MaxIterations | 20 | -- | 每子步地表能量平衡最大迭代次数 |
-| EnergyBalanceTolerance | 0.1 | -- | 收敛容差 [W/m$^2$] |
-| PM MaxIterations | 5 | -- | Penman-Monteith G-LE 耦合最大迭代次数 |
-| PM Convergence | 1.0 | -- | PM 耦合容差 [W/m$^2$] |
-| T1 Convergence | 0.001 | -- | 温度收敛 [K] |
-
-### 13.2 状态变量初始化
-
-$$T_1^{\text{init}} = T_{\text{air}}^{\text{first}} \; \text{或} \; T_{\text{user}}^{\text{surf}}, \qquad T_2^{\text{init}} = T_{\text{mean}}^{\text{annual}} \; \text{或} \; T_{\text{air}}^{\text{first}}$$
-
----
-
-## 14. 参考文献
-
-1. **Deardorff, J.W.** (1978). Efficient prediction of ground surface temperature and moisture, with inclusion of a layer of vegetation. *J. Geophys. Res.*, 83(C4), 1889-1903.
-
-2. **Noilhan, J. & Planton, S.** (1989). A simple parameterization of land surface processes for meteorological models. *Mon. Wea. Rev.*, 117, 536-549.
-
-3. **Allen, R.G., Pereira, L.S., Raes, D. & Smith, M.** (1998). *Crop Evapotranspiration: Guidelines for Computing Crop Water Requirements*. FAO Irrigation and Drainage Paper 56, Rome, Italy.
-
-4. **Louis, J.F.** (1979). A parametric model of vertical eddy fluxes in the atmosphere. *Bound.-Layer Meteor.*, 17, 187-202.
-
-5. **Kondo, J. & Saigusa, N.** (1994). Modelling the evaporation from bare soil with a formula for vaporization in the soil pores. *J. Meteorol. Soc. Jpn.*, 72(3), 413-420.
-
-6. **Tetens, O.** (1930). Uber einige meteorologische Begriffe. *Z. Geophys.*, 6, 297-309.
-
-7. **Reda, I. & Andreas, A.** (2004). Solar Position Algorithm for Solar Radiation Applications. *Solar Energy*, 76(5), 577-589. https://doi.org/10.1016/j.solener.2003.12.003
+1. Deardorff, J.W. (1978). Efficient prediction of ground surface temperature and moisture, with inclusion of a layer of vegetation. *Journal of Geophysical Research*, 83(C4), 1889–1903.
+2. Noilhan, J. & Planton, S. (1989). A simple parameterization of land surface processes for meteorological models. *Monthly Weather Review*, 117, 536–549.
+3. Allen, R.G., Pereira, L.S., Raes, D. & Smith, M. (1998). *Crop Evapotranspiration: Guidelines for Computing Crop Water Requirements*. FAO Irrigation and Drainage Paper 56, Rome, Italy.
+4. Louis, J.F. (1979). A parametric model of vertical eddy fluxes in the atmosphere. *Boundary-Layer Meteorology*, 17, 187–202.
+5. Kondo, J. & Saigusa, N. (1994). Modelling the evaporation from bare soil with a formula for vaporization in the soil pores. *Journal of the Meteorological Society of Japan*, 72(3), 413–420.
+6. Tetens, O. (1930). Über einige meteorologische Begriffe. *Zeitschrift für Geophysik*, 6, 297–309.
+7. Campbell, G.S. (1985). *Soil Physics with BASIC: Transport Models for Soil-Plant Systems*. Elsevier, Amsterdam.

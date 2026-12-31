@@ -98,9 +98,11 @@ namespace SolarPV.Core
             double F1 = f11 + f12 * delta + f13 * zenithRad;
             F1 = Math.Max(0.0, F1) * circumsolarCoeff;
 
-            // Calculate F2 (horizon brightening coefficient)
+            // Calculate F2 (horizon brightening coefficient).
+            // Perez (1990) only clamps F1 at zero; F2 may legitimately be negative
+            // (horizon darkening) and must not be truncated.
             double F2 = f21 + f22 * delta + f23 * zenithRad;
-            F2 = Math.Max(0.0, F2) * horizonCoeff;
+            F2 *= horizonCoeff;
 
             // Calculate geometric terms
             double cosTilt = Math.Cos(tiltRad);

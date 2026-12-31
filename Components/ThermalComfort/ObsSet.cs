@@ -105,7 +105,7 @@ namespace ThermalComfort
             List<Mesh> treeDetailMeshes = new List<Mesh>();
             List<Mesh> treeCanopyMeshes = new List<Mesh>();
             double leafAreaDensity = 1.0;
-            double extinctionCoefficient = 0.65;
+            double extinctionCoefficient = 0.5;
             List<Mesh> translucentShadeMeshes = new List<Mesh>();
             double translucentTransmittance = 0.05;
             List<Mesh> opaqueObjectMeshes = new List<Mesh>();

@@ -30,6 +30,22 @@ namespace ThermalComfort.Core
     /// [5] Thorsson, S., et al. (2007). Different methods for estimating the mean radiant temperature
     ///     in an outdoor urban setting. Int. J. Climatology, 27, 1983-1993.
     /// </summary>
+    /// <summary>
+    /// MRT result with a decomposition that is mathematically consistent with the selected model.
+    /// All temperature differences are in degrees Celsius (numerically equal to kelvin differences).
+    /// </summary>
+    public sealed class MRTCalculationResult
+    {
+        public double MRT { get; set; }
+        public double DeltaTShortwave { get; set; }
+        public double DeltaTLongwave { get; set; }
+        public double DeltaTLongwaveSky { get; set; }
+        public double DeltaTLongwaveGround { get; set; }
+        public double DeltaTLongwaveObstacle { get; set; }
+        public double DeltaTLongwaveTree { get; set; }
+        public double DeltaTLongwaveTranslucent { get; set; }
+    }
+
     public static class MRTModel
     {
         #region SolarCal Model (ASHRAE Standard 55)
@@ -96,7 +112,7 @@ namespace ThermalComfort.Core
                 // ENHANCED (2026-06-14): dniExposureFactor accounts for transmission
                 // through vegetation (Beer-Lambert) and translucent materials
                 double dni = CleanIrradiance(directNormalIrradiance);
-                double directComponent = dniExposureFactor * projectionFactor * dni;
+                double directComponent = config.PostureFactor * dniExposureFactor * projectionFactor * dni;
 
                 // ENHANCED (2026-06-16): Decomposed diffuse radiation
                 // DHI_eff = SVF*DHI + TVF*DHI*exp(-k*LAD*l) + TRVF*DHI*tau
@@ -276,6 +292,110 @@ namespace ThermalComfort.Core
 
         #endregion
 
+        /// <summary>
+        /// Calculate MRT and its shortwave/longwave decomposition in one call.
+        /// SolarCal uses the same first-order linearization as its MRT equation.
+        /// RayMan uses physically meaningful first-order linearized component
+        /// departures, dT_i = F_i * (T_eff,i - T_air), where T_eff,i is the
+        /// equivalent blackbody temperature of each component (measured sky IR
+        /// for the sky, eps^0.25 * T_surface for surfaces). The shortwave residual
+        /// (mrt - airTemp - longwave) absorbs only the fourth-power nonlinearity
+        /// and any clamping applied to the total MRT; no separate clamping is
+        /// applied to the longwave-only MRT.
+        /// </summary>
+        public static MRTCalculationResult CalculateMRTDetailed(
+            double airTemp, double directNormalIrradiance, double diffuseHorizontalIrradiance,
+            double globalHorizontalIrradiance, double horizontalInfrared,
+            double skyViewFactor, double groundViewFactor, double obstacleViewFactor,
+            double treeViewFactor, double translucentViewFactor, double dniExposureFactor,
+            double solarAltitude, MRTConfig config, bool useRayMan = false,
+            ObstacleSet obstacleSet = null, double obstacleTemp = double.NaN,
+            double treeCanopyTemp = double.NaN, double translucentTemp = double.NaN,
+            double canopyThicknessOverride = double.NaN)
+        {
+            double mrt = CalculateMRT(airTemp, directNormalIrradiance, diffuseHorizontalIrradiance,
+                globalHorizontalIrradiance, horizontalInfrared, skyViewFactor, groundViewFactor,
+                obstacleViewFactor, treeViewFactor, translucentViewFactor, dniExposureFactor,
+                solarAltitude, config, useRayMan, obstacleSet, obstacleTemp, treeCanopyTemp,
+                translucentTemp, canopyThicknessOverride);
+
+            var result = new MRTCalculationResult { MRT = mrt };
+            if (!config.IncludeLongwave)
+            {
+                result.DeltaTShortwave = mrt - airTemp;
+                return result;
+            }
+
+            if (double.IsNaN(obstacleTemp)) obstacleTemp = airTemp;
+            if (double.IsNaN(treeCanopyTemp)) treeCanopyTemp = airTemp;
+            if (double.IsNaN(translucentTemp)) translucentTemp = airTemp;
+            double groundTemp = config.GroundTemperature ?? airTemp;
+
+            if (!useRayMan)
+            {
+                double skyTemp = CalculateSkyTemperature(horizontalInfrared, airTemp);
+                double coeff = config.LongwaveLinearCoeff > 0 ? config.LongwaveLinearCoeff : 1.0;
+                result.DeltaTLongwaveSky = coeff * skyViewFactor * (skyTemp - airTemp);
+                result.DeltaTLongwaveGround = coeff * groundViewFactor * (groundTemp - airTemp);
+                result.DeltaTLongwaveObstacle = coeff * obstacleViewFactor * (obstacleTemp - airTemp);
+                result.DeltaTLongwaveTree = coeff * treeViewFactor * (treeCanopyTemp - airTemp);
+                result.DeltaTLongwaveTranslucent = coeff * translucentViewFactor * (translucentTemp - airTemp);
+            }
+            else
+            {
+                const double sigma = 5.67e-8;
+                double groundEps = config.GroundEmissivity > 0 ? config.GroundEmissivity : 0.95;
+                double obstacleEps = config.ObstacleEmissivity > 0 ? config.ObstacleEmissivity : 0.95;
+
+                // Equivalent blackbody temperatures [degC] per component:
+                //   sky:      IR_measured / sigma = T_sky^4
+                //   surfaces: eps * sigma * T^4 = sigma * T_eff^4 => T_eff = eps^0.25 * T_K
+                double skyEffK = Math.Pow(ResolveDownwellingIR(horizontalInfrared, airTemp) / sigma, 0.25);
+                double groundEffK = Math.Pow(groundEps, 0.25) * (groundTemp + 273.15);
+                double obstacleEffK = Math.Pow(obstacleEps, 0.25) * (obstacleTemp + 273.15);
+                double treeEffK = Math.Pow(obstacleEps, 0.25) * (treeCanopyTemp + 273.15);
+                double translucentEffK = Math.Pow(obstacleEps, 0.25) * (translucentTemp + 273.15);
+
+                // First-order linearized longwave departure: dT_i = F_i * (T_eff,i - Ta).
+                result.DeltaTLongwaveSky = skyViewFactor * (skyEffK - 273.15 - airTemp);
+                result.DeltaTLongwaveGround = groundViewFactor * (groundEffK - 273.15 - airTemp);
+                result.DeltaTLongwaveObstacle = obstacleViewFactor * (obstacleEffK - 273.15 - airTemp);
+                result.DeltaTLongwaveTree = treeViewFactor * (treeEffK - 273.15 - airTemp);
+                result.DeltaTLongwaveTranslucent = translucentViewFactor * (translucentEffK - 273.15 - airTemp);
+
+                // Normalise the linearized components to the exact fourth-power
+                // longwave-only MRT so that the decomposition is closed for longwave:
+                // DeltaTLongwave = (sum F_i T_i^4)^0.25 - Ta, and the remaining
+                // DeltaTShortwave contains only shortwave nonlinearity / total clamp.
+                double lwK4 = skyViewFactor * Math.Pow(skyEffK, 4)
+                    + groundViewFactor * Math.Pow(groundEffK, 4)
+                    + obstacleViewFactor * Math.Pow(obstacleEffK, 4)
+                    + treeViewFactor * Math.Pow(treeEffK, 4)
+                    + translucentViewFactor * Math.Pow(translucentEffK, 4);
+                double lwExactDelta = Math.Pow(Math.Max(0.0, lwK4), 0.25) - 273.15 - airTemp;
+                double lwLinearSum = result.DeltaTLongwaveSky + result.DeltaTLongwaveGround
+                    + result.DeltaTLongwaveObstacle + result.DeltaTLongwaveTree
+                    + result.DeltaTLongwaveTranslucent;
+                double lwScale = Math.Abs(lwLinearSum) > 1e-9 ? lwExactDelta / lwLinearSum : 1.0;
+                result.DeltaTLongwaveSky *= lwScale;
+                result.DeltaTLongwaveGround *= lwScale;
+                result.DeltaTLongwaveObstacle *= lwScale;
+                result.DeltaTLongwaveTree *= lwScale;
+                result.DeltaTLongwaveTranslucent *= lwScale;
+
+                // No separate ClampMRT on the longwave-only MRT: if the TOTAL MRT is
+                // clamped, the difference is absorbed by DeltaTShortwave below
+                // (mrt - airTemp - DeltaTLongwave), keeping the clamp correction
+                // symmetric and applied only through the final total MRT.
+            }
+
+            result.DeltaTLongwave = result.DeltaTLongwaveSky + result.DeltaTLongwaveGround
+                + result.DeltaTLongwaveObstacle + result.DeltaTLongwaveTree
+                + result.DeltaTLongwaveTranslucent;
+            result.DeltaTShortwave = mrt - airTemp - result.DeltaTLongwave;
+            return result;
+        }
+
         #region Unified Entry Point
 
         /// <summary>
@@ -369,28 +489,14 @@ namespace ThermalComfort.Core
         }
 
         /// <summary>
-        /// Calculate equivalent blackbody sky temperature from horizontal infrared radiation.
-        /// 4PI CORRECTED (2026-08-18): EPW horizontal infrared is the measured hemispheric
-        /// downwelling longwave irradiance, so the equivalent blackbody temperature is
-        /// (I_hor/sigma)^0.25. The skyEmissivity parameter is kept for API compatibility
-        /// but is NOT used in the inversion (dividing by epsilon_sky inflated the sky
-        /// temperature; the emissivity effect is already contained in the measurement).
-        /// Invalid/missing IR (NaN, Inf, <= 0) falls back to a moderate clear-sky
-        /// estimate of 288 K; result clamped to [200, 340] K.
+        /// Calculate equivalent blackbody sky temperature from measured horizontal
+        /// downwelling infrared irradiance. Missing/invalid measurements use the
+        /// same Ta - 15 K fallback as both MRT models.
         /// </summary>
-        public static double CalculateSkyTemperature(double horizontalInfrared, double skyEmissivity = 1.0)
+        public static double CalculateSkyTemperature(double horizontalInfrared, double airTempC)
         {
             const double stefanBoltzmann = 5.67e-8;
-            double tSkyK;
-            if (double.IsNaN(horizontalInfrared) || double.IsInfinity(horizontalInfrared)
-                || horizontalInfrared <= 0)
-            {
-                tSkyK = 288.0;
-            }
-            else
-            {
-                tSkyK = Math.Pow(horizontalInfrared / stefanBoltzmann, 0.25);
-            }
+            double tSkyK = Math.Pow(ResolveDownwellingIR(horizontalInfrared, airTempC) / stefanBoltzmann, 0.25);
             return Math.Max(200.0, Math.Min(340.0, tSkyK)) - 273.15;
         }
 

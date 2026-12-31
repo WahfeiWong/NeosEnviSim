@@ -1,434 +1,516 @@
-# Photovoltaic (PV) Performance Simulation Module
+# Photovoltaic (PV) Radiation and Energy-Yield Model
 
-This module contains a complete simulation chain from solar radiation calculation to photovoltaic system power generation estimation, covering solar geometry calculation, sky diffuse model, bifacial PV model, module temperature model, and inverter/MPPT model, performing hourly performance simulation based on EPW meteorological data.
-
----
-
-## 1. Solar Geometry Calculation (SolarGeometry.cs)
-
-### 1.1 Incidence Angle Modifier (IAM)
-
-Based on the ASHRAE simplified model:
-
-$$\text{IAM}(\theta) = 1 - b_0 \left( \frac{1}{\cos\theta} - 1 \right)$$
-
-Where:
-- $\theta$: Incidence angle [°]
-- $b_0$: IAM coefficient (standard PV glass default 0.05, anti-reflective coating 0.03)
-
-When $\cos\theta \leq 0.01$, $\text{IAM} = 0$.
-
-### 1.2 Isotropic Diffuse Model
-
-Based on Liu & Jordan (1963):
-
-$$I_{d,\text{tilted}} = I_{\text{DH}} \cdot \frac{1 + \cos\beta}{2}$$
-
-Where:
-- $I_{\text{DH}}$: Horizontal diffuse irradiance [W/m²]
-- $\beta$: Surface tilt angle [rad]
-
-### 1.3 Ground-Reflected Radiation
-
-$$I_{\text{ground}} = I_{\text{GH}} \cdot \rho_g \cdot \frac{1 - \cos\beta}{2}$$
-
-Where:
-- $I_{\text{GH}}$: Horizontal global irradiance [W/m²]
-- $\rho_g$: Ground albedo
-
-### 1.4 Tilted Surface Direct Radiation
-
-$$I_{\text{direct}} = I_{\text{DN}} \cdot \cos\theta \cdot \text{IAM}(\theta)$$
-
-Where:
-- $I_{\text{DN}}$: Direct normal irradiance [W/m²]
-- $\theta$: Incidence angle [rad]
-
-When $\cos\theta \leq 0$ (sun behind the surface), $I_{\text{direct}} = 0$.
-
-### 1.5 Solar Vector Calculation
-
-From geographic azimuth (0°=North, clockwise) and zenith angle, compute the solar direction unit vector (coordinate system: X=East, Y=North, Z=Up):
-
-$$\vec{s} = (\sin A \cdot \sin Z,\; \cos A \cdot \sin Z,\; \cos Z)$$
-
-Where $A$ is the geographic azimuth and $Z$ is the zenith angle.
-
-### 1.6 Hemisphere / Full-Sphere Direction Sampling
-
-**Fibonacci Upper-Hemisphere Sampling** (for SVF calculation):
-
-$$z_i = \sqrt{1 - \frac{i}{N}}, \quad r_i = \sqrt{1 - z_i^2}, \quad \theta_i = \phi \cdot i$$
-
-**Fibonacci Full-Sphere Sampling** (for MRT 4π view factors):
-
-$$z_i = 1 - \frac{2i + 1}{N}, \quad r_i = \sqrt{1 - z_i^2}, \quad \theta_i = \phi \cdot i$$
-
-Where $\phi = \pi(3 - \sqrt{5})$ is the golden angle.
+> NeosEnviSim v1.9.7.7 · Model documentation · This document reflects the current code base only
+> Core implementation: `Core/Rad&PVcore/`, `Core/ThermalComfortCore/HumanExposureModel.cs`, `Core/CommonCore/SolarGeometry.cs`, `Components/Energy/NeosRadSim.cs` and settings components
 
 ---
 
-## 2. Decomposed View Factors for Diffuse Radiation (HumanExposureModel.cs)
+## 1 Overview
 
-### 2.1 Physical Basis
+This module forms a complete simulation chain from weather forcing to AC-side energy output. Driven by hourly EPW weather data and a three-dimensional building/vegetation environment, it sequentially solves solar position, occlusion and view factors, irradiance on tilted surfaces, rear-side irradiance of bifacial modules, cell temperature, temperature-corrected efficiency, DC power, and — through the inverter and MPPT model — AC power.
 
-**ENHANCED (2026-06-16):** To accurately simulate the effects of vegetation and translucent sunshades on diffuse radiation, the traditional single SVF (Sky View Factor) approach is extended to four mutually exclusive decomposed view factors:
+The physical basis and literature source of each sub-model are:
 
-| View Factor | Symbol | Description |
-|:---:|:---:|:---|
-| Sky View Factor | $F_{	ext{SVF}}$ | Visible sky directions (no obstruction) |
-| Opaque Obstacle View Factor | $F_{	ext{OVF,opaque}}$ | Directions blocked by opaque objects only |
-| Tree View Factor | $F_{	ext{TVF}}$ | Directions blocked by tree detail meshes |
-| Translucent View Factor | $F_{	ext{TRVF}}$ | Directions blocked by translucent shade meshes |
+| Sub-model | Physical content | Reference |
+|:---|:---|:---|
+| Solar position | Solar zenith / azimuth | Reda & Andreas (2004), NREL-SPA |
+| Incidence-angle modifier | Angle-dependent glass reflection | ASHRAE Handbook |
+| Occlusion & view factors | Reverse ray tracing, decomposed view factors | This module |
+| Direct transmission | Beer-Lambert canopy attenuation, translucent transmittance | Ross (1981); Campbell & Norman (1998) |
+| Sky diffuse | Isotropic / Perez anisotropic | Liu & Jordan (1963); Perez et al. (1987, 1990) |
+| Bifacial gain | View factors + regular-array row-shading correction | Marion et al. (2017) |
+| Cell temperature | Faiman and NOCT heat-balance models | Faiman (2008); IEC 61215-1 |
+| Efficiency correction | Linear power temperature coefficient | IEC 60891 |
+| Inverter / MPPT | PVWatts part-load efficiency curve and string-voltage window | Dobos (2012); King et al. (2004) |
 
-**Conservation:**
-
-$$F_{	ext{SVF}} + F_{	ext{OVF,opaque}} + F_{	ext{TVF}} + F_{	ext{TRVF}} = 1.0 \quad 	ext{(upper hemisphere)}$$
-
-**Overlap Resolution Priority:** When a ray direction intersects multiple obstacle types simultaneously, the priority is: **Opaque > TreeDetail > TranslucentShade**. This ensures directions blocked by both buildings and trees are assigned to the opaque category (the building occludes the tree from the analysis point's perspective).
-
-### 2.2 Effective Diffuse Irradiance
-
-The effective diffuse irradiance on a tilted surface accounts for partial transmission through tree canopies and translucent materials:
-
-$$I_{	ext{DH,eff}} = I_{	ext{DH,base}} \cdot \left( F_{	ext{SVF}} + F_{	ext{TVF}} \cdot e^{-k_c \cdot 	ext{LAD} \cdot l} + F_{	ext{TRVF}} \cdot 	au ight)$$
-
-Where:
-- $I_{	ext{DH,base}}$: Full-hemisphere diffuse irradiance (isotropic or Perez) [W/m²]
-- $k_c$: Extinction coefficient of tree canopy [-]
-- $	ext{LAD}$: Leaf area density [m²/m³]
-- $l$: Characteristic canopy thickness [m], computed as the Z-axis extent of the combined bounding box of all TreeCanopyMeshes
-- $	au$: Shortwave transmittance of translucent shade material [-]
-- $e^{-k_c \cdot 	ext{LAD} \cdot l}$: Beer-Lambert canopy transmission factor
-
-**Tree Canopy Characteristic Thickness:**
-
-$$l = \max(0, \; Z_{\max} - Z_{\min})$$
-
-Where $Z_{\max}$ and $Z_{\min}$ are the maximum and minimum Z-coordinates of the combined bounding box of all simplified tree canopy envelope meshes (TreeCanopyMeshes).
-
-### 2.3 SVF-Obstacle Factor (SVF-OVF) Definition
-
-The decomposed view factors replace the previous single SVF and OVF (which combined all obstacle types). The **SVF remains unchanged** (still representing the visible sky fraction), while the **OVF is now OPAQUE-ONLY** (previously included opaque objects, tree detail meshes, and translucent shade meshes combined).
-
-**Before (Legacy):**
-- OVF = opaque + tree + translucent (all obstacles combined)
-
-**After (Enhanced):**
-- OVF_opaque = opaque objects only
-- TVF = tree detail meshes
-- TRVF = translucent shade meshes
+A **gross-area convention** applies throughout: the face area $A$ is the module gross area (including frame and gaps) and the efficiency $\eta$ is referenced to the gross area, so DC power is obtained directly from irradiance and gross area without applying an active-area ratio a second time. The bifacial gain is likewise referenced to the gross area.
 
 ---
 
-## 3. Perez Sky Diffuse Model (PerezSkyModel.cs)
+## 2 Solar Position and Geometry
 
-Based on the Perez, Ineichen et al. (1987, 1990) sky anisotropic diffuse model.
+### 2.1 Solar Position (NREL-SPA)
 
-### 2.1 Main Equation
+The solar position at each time is obtained with the NREL Solar Position Algorithm (SPA). In EPW records Hour=1, Minute=60 denotes the interval 00:00–01:00; the model evaluates the **midpoint** of that hourly interval (full hour plus 30 min) to match the interval-average meaning of hourly irradiance. Inputs include year, month, day, hour, minute, second, time zone, latitude, longitude, elevation, atmospheric pressure, dry-bulb temperature, and the year-dependent atmospheric correction $\Delta T$ (`EstimateDeltaT`), with $\Delta U_1 = 0$. The outputs are the solar zenith angle $Z$ and the azimuth (astronomical convention: 0° = South, clockwise).
 
-$$I_{d,\text{tilted}} = I_{\text{DH}} \cdot \left[ (1 - F_1) \frac{1 + \cos\beta}{2} + F_1 \frac{a}{b} + F_2 \sin\beta \right]$$
+When $Z \geq 90.8334°$ (the sunset threshold including atmospheric refraction) the hour is classified as night: all irradiance and energy terms are set to zero and the cell temperature equals the ambient temperature.
 
-Where:
-- $F_1$: Circumsolar brightening coefficient
-- $F_2$: Horizon brightening coefficient
-- $a = \max(0, \cos\theta)$
-- $b = \max(\cos 85°, \cos Z)$, $Z$ is the zenith angle
+### 2.2 Sun Direction Vector
 
-### 2.2 Sky Brightness Parameters
+The astronomical azimuth is converted to the geographic azimuth $A = A_{\text{astro}} + 180° \pmod{360°}$ (0° = North, clockwise), and the unit vector pointing to the sun is constructed in the local frame (X = East, Y = North, Z = Up):
 
-Sky clearness parameter $\varepsilon$:
+$$\vec{s} = \left(\sin A \sin Z,\; \cos A \sin Z,\; \cos Z\right)$$
 
-$$\varepsilon = \frac{(I_{\text{DH}} + I_{\text{DN}}) / I_{\text{DH}} + 5.535 \times 10^{-6} \cdot Z^3}{1 + 5.535 \times 10^{-6} \cdot Z^3}$$
+### 2.3 Tilt and Incidence Angle
 
-Atmospheric clearness parameter $\Delta$:
+The unit surface normal $\vec{n}$ determines the surface tilt angle $\beta$ (0° = horizontal, 90° = vertical):
 
-$$\Delta = \frac{I_{\text{DH}} \cdot m}{1367}, \quad m = \frac{1}{\cos Z}$$
+$$\beta = \arccos\left(\left|\vec{n} \cdot \hat{z}\right|\right)$$
 
-### 2.3 Coefficients $F_1$ and $F_2$
+The incidence angle $\theta$ follows from the sun–normal angle:
 
-$$F_1 = \max(0,\; f_{11} + f_{12} \cdot \Delta + f_{13} \cdot Z_{\text{rad}}) \cdot c_{\text{cs}}$$
+$$\cos\theta = \vec{n} \cdot \vec{s}, \qquad \theta = \arccos(\cos\theta) \in [0, \pi]$$
 
-$$F_2 = \max(0,\; f_{21} + f_{22} \cdot \Delta + f_{23} \cdot Z_{\text{rad}}) \cdot c_{\text{hb}}$$
+Only when $\cos\theta > 0$ does the face receive direct radiation on its front side.
 
-Where $c_{\text{cs}}$ and $c_{\text{hb}}$ are the circumsolar and horizon coefficient scaling factors, respectively.
+### 2.4 Incidence-Angle Modifier (IAM)
 
-**8-Group Coefficient Table (by $\varepsilon$ bins):**
+Direct radiation suffers angle-dependent reflection loss at the glass cover, represented by the simplified ASHRAE expression:
 
-| Bin | $\varepsilon$ Range | Sky Condition |
-|:---:|:---:|:---|
-| 1 | < 1.065 | Overcast |
-| 2 | 1.065 – 1.230 | Overcast / Partly cloudy |
-| 3 | 1.230 – 1.500 | Partly cloudy |
-| 4 | 1.500 – 1.950 | Partly cloudy |
-| 5 | 1.950 – 2.800 | Clear / Partly cloudy |
-| 6 | 2.800 – 4.500 | Clear |
-| 7 | 4.500 – 6.200 | Very clear |
-| 8 | $\geq$ 6.200 | Extremely clear |
+$$\text{IAM}(\theta) = \max\!\left(0,\; \min\!\left(1,\; 1 - b_0\left(\frac{1}{\cos\theta} - 1\right)\right)\right)$$
 
-### 2.4 Fallback Mechanism
-
-When $I_{\text{DH}} \leq 0$ or $Z \geq 90°$ or $I_{\text{DH}} / I_{\text{GH}} <$ threshold (default 0.01), fall back to the isotropic model.
-
-When $F_{\text{SVF}} < 0.3$ (heavy occlusion), Perez results are scaled by $F_{\text{SVF}}$.
+When $\cos\theta \leq 0.01$, $\text{IAM} = 0$. The coefficient $b_0$ is typically 0.05 for standard PV glass and about 0.03 for anti-reflective coatings.
 
 ---
 
-## 4. Bifacial PV Model (BifacialModel.cs)
+## 3 Occlusion and View Factors
 
-### 7.1 Rear-Side Irradiance
+### 3.1 Uniform Hemisphere Sampling
 
-$$I_{\text{rear}} = \big( I_{\text{GH}} \cdot \rho_g \cdot F_{r \to g} \cdot S_f + I_{\text{DH}} \cdot F_{r \to \text{sky}} \cdot F_{\text{SVF,rear}} \big) \cdot f_{\text{rg}}$$
+Sky-hemisphere sampling uses a Fibonacci spherical spiral that generates **exactly $N$** upper-hemisphere directions with equal-solid-angle weighting, i.e. $z$ uniform on $[0,1]$:
 
-Where:
-- $F_{r \to g} = (1 + \cos\beta)/2$: Rear-to-ground view factor
-- $F_{r \to \text{sky}} = (1 - \cos\beta)/2$: Rear-to-sky view factor
-- $S_f$: Row-to-row shading correction factor
-- $f_{\text{rg}}$: Rear-side gain empirical correction factor
+$$z_i = 1 - \frac{i + 0.5}{N}, \quad r_i = \sqrt{1 - z_i^2}, \quad \varphi_i = \varphi_g \, i$$
 
-**Row-to-Row Shading Correction Factor:**
+where $\varphi_g = \pi(3-\sqrt{5})$ is the golden angle (≈2.39996 rad). Compared with "sample the full sphere then filter $z>0$", this guarantees all samples lie in the upper hemisphere with no zenith bias; for the default $N=500$ it resolves view-factor variations of about 0.2%.
 
-$$S_f = \frac{1}{1 + 0.5 \cdot (H / D) \cdot \sin\beta}$$
+For each face, only directions satisfying $\vec{d}\cdot\vec{n} \geq 0.001$ are counted, i.e. the hemisphere is normalized in the local frame of the face.
 
-Where $H$ is the module installation height and $D$ is the row spacing. The result is constrained within [0.1, 1.0].
+### 3.2 Decomposed View Factors
 
-### 7.2 Bifacial Gain Power
+To distinguish the different effects of opaque buildings, vegetation and translucent shading on diffuse radiation, the upper-hemisphere directions are partitioned into four mutually exclusive classes satisfying the conservation relation:
 
-$$P_{\text{rear}} = I_{\text{rear}} \cdot A_{\text{gross}} \cdot \phi_{\text{active}} \cdot \eta_{\text{front}} \cdot \phi_{\text{bifacial}}$$
+$$F_{\text{SVF}} + F_{\text{OVF,opaque}} + F_{\text{TVF}} + F_{\text{TRVF}} = 1$$
 
-Where:
-- $A_{\text{gross}}$: Module gross area [m²]
-- $\phi_{\text{active}}$: Active area ratio (default 0.9)
-- $\eta_{\text{front}}$: Temperature-corrected front-side efficiency
-- $\phi_{\text{bifacial}}$: Bifaciality factor (default 0.7)
+| Symbol | Meaning | Obstacles |
+|:---:|:---|:---|
+| $F_{\text{SVF}}$ | Sky view factor; ray unobstructed | — |
+| $F_{\text{OVF,opaque}}$ | Opaque obstacle view factor | Buildings, other PV modules (treated as opaque) |
+| $F_{\text{TVF}}$ | Tree view factor | Tree detail meshes (TreeDetail) |
+| $F_{\text{TRVF}}$ | Translucent view factor | Translucent shade meshes (TranslucentShade) |
 
-### 5.3 Bifacial Gain Ratio
+**Classification priority**: when a direction intersects several obstacle types, it is assigned in the order "opaque > tree detail > translucent shade", preventing canopy behind a building from being wrongly credited to the vegetation-transmission class. The simplified canopy mesh (TreeCanopy) serves only for the Beer-Lambert path length and the diffuse characteristic thickness; it does **not** take part in view-factor occlusion.
 
-$$\text{BG} = \frac{I_{\text{rear}}}{I_{\text{front}}} \cdot \phi_{\text{bifacial}}$$
+The ray origin is offset along the face normal by $d_{\text{off}}$ (default 0.01 m); intersection is accepted for $t \in (0.001,\, d_{\max}]$, with $d_{\max}$ the maximum trace distance (default 10000 m). The view factors equal the ratio of hit directions to valid sample directions:
 
----
+$$F_{\text{SVF}} = \frac{N_{\text{sky}}}{N_{\text{valid}}}, \quad F_{\text{OVF,opaque}} = \frac{N_{\text{opaque}}}{N_{\text{valid}}}, \quad F_{\text{TVF}} = \frac{N_{\text{tree}}}{N_{\text{valid}}}, \quad F_{\text{TRVF}} = \frac{N_{\text{trans}}}{N_{\text{valid}}}$$
 
-## 5. PV Module Temperature Model (PVTemperatureModel.cs)
+In bifacial mode, the same sampling and classification are performed with the rear normal $-\vec{n}$, yielding the rear view factors $F_{\text{SVF,rear}}$ and so on. With no obstacles in the scene, the front side reduces to the analytic geometric value $F_{\text{SVF}} = N_{\text{valid}}/N$ and the rear to $F_{\text{SVF,rear}} = (1-\cos\beta)/2$.
 
-### 7.1 Faiman Model (Preferred)
+### 3.3 Direct Transmission Factor
 
-$$T_{\text{cell}} = T_a + \frac{I_{\text{POA}}}{U_0 + U_1 \cdot v_w}$$
+Traditional shading is binary (visible / hidden). To represent **partial transmission** through vegetation and translucent materials, a ray is cast from each face toward the sun to compute the cumulative direct transmission factor $\tau_{\text{DNI}}$:
 
-Where:
-- $T_a$: Ambient temperature [°C]
-- $I_{\text{POA}}$: Plane-of-array irradiance [W/m²]
-- $v_w$: Wind speed [m/s]
-- $U_0, U_1$: Heat loss coefficients related to mounting method
+$$\tau_{\text{DNI}} = \tau_{\text{opaque}} \cdot \tau_{\text{tree}} \cdot \tau_{\text{trans}}$$
 
-**Heat Loss Coefficients for Different Mounting Methods:**
+where:
 
-| Mounting Method | $U_0$ [W/(m²·K)] | $U_1$ [W/(m²·K)/(m/s)] |
-|:---:|:---:|:---:|
-| FreeStanding | 25.0 | 6.84 |
-| RoofMounted | 20.0 | 5.70 |
-| BuildingIntegrated (BIPV) | 15.0 | 4.50 |
-| Concentrator | 30.0 | 8.00 |
+- **Opaque obstacles**: any intersection with an opaque mesh gives $\tau_{\text{DNI}} = 0$ (full block, highest priority; nothing behind it is considered);
+- **Tree canopy**: if the ray intersects any tree detail mesh, attenuation follows the Beer-Lambert law over the path length $s$ through the simplified canopy meshes:
 
-### 7.2 NOCT Model (Fallback when no wind speed)
+$$\tau_{\text{tree}} = \exp\left(-k_c \cdot \text{LAD} \cdot s\right)$$
 
-$$T_{\text{cell}} = T_a + \frac{(\text{NOCT} - 20)}{800} \cdot I_{\text{POA}} \cdot R_{\text{thermal}}$$
+where $k_c$ is the extinction coefficient and LAD the leaf area density. The path length $s$ is the sum of chord lengths inside each canopy mesh:
 
-Where the thermal ratio $R_{\text{thermal}}$ accounts for efficiency correction:
+$$s = \sum_{m} \left(t_{\max}^{(m)} - t_{\text{entry}}^{(m)}\right)$$
 
-$$R_{\text{thermal}} = \frac{1 - \eta}{1 - \eta_{\text{ref}}}$$
+If the ray origin lies inside a canopy (odd number of intersections), $t_{\text{entry}} = 0$; each canopy mesh is accumulated separately so that air between separate crowns is not counted as canopy.
 
-$\eta_{\text{ref}}$ is the reference efficiency at NOCT test conditions (default 0.10), and the result is constrained within [0.5, 2.0].
+- **Translucent shades**: each intersection with a translucent mesh multiplies the transmittance by the material transmittance $\tau_{\text{mat}}$, i.e. $\tau_{\text{trans}} = \tau_{\text{mat}}^{\,n_{\text{hit}}}$.
 
-### 5.3 Sandia Temperature Model
+**When several obstacle types lie along the ray, their transmissions multiply**, consistent with passing sequentially through several attenuating layers: e.g. a shade of transmittance 0.3 followed by canopy of transmittance 0.6 yields 0.18 in total.
 
-$$T_{\text{module}} = T_a + I_{\text{POA}} \cdot e^{a + b \cdot v_w}$$
+**The PV array itself acts as an occluder**: all PV module meshes are merged into the opaque obstacle set for direct-beam calculation (consistent with view-factor calculation, where other modules are treated as opaque), so inter-row and inter-module mutual shading acts on both direct and diffuse components. Direct rays start at the face centre with no normal offset; the originating face is excluded by the intersection-distance threshold $t > 0.001$ m, which prevents self-shading. The canopy path length is obtained from all intersections of the ray with each simplified canopy mesh: for each mesh the hits within $(0.001, d_{\max}]$ are collected; if the count is odd (the origin lies inside the canopy) the entry distance is taken as 0, otherwise the minimum hit distance is the entry distance, and the chord length in that mesh is the maximum hit distance minus the entry distance.
 
-$$T_{\text{cell}} = T_{\text{module}} + \frac{I_{\text{POA}}}{1000} \cdot \Delta T$$
+Sunshine hours are counted geometrically: when $\tau_{\text{DNI}} > 0.001$, $\cos\theta > 0$ and $I_{\text{DN}} > 0$, the sun is regarded as visible from the front side and the time step is accumulated. Rear-side sunshine is defined analogously with $-\cos\theta > 0$ and an unobstructed rear ray.
 
-Default parameters: $a = -3.47$, $b = -0.0594$, $\Delta T = 3$ °C.
+### 3.4 Domain of Applicability of the Simplified Occlusion
 
-### 5.4 Temperature-Corrected Efficiency
+Both decomposed view factors and direct transmission are essentially a single ray per direction and do not include multiple scattering or diffuse re-distribution after transmission. The model therefore assumes:
 
-$$\eta(T) = \eta_{\text{STC}} \cdot \big[ 1 + \gamma \cdot (T_{\text{cell}} - T_{\text{STC}}) \big]$$
-
-Where $\gamma$ is the maximum power temperature coefficient [%/°C or 1/°C].
+1. the tree canopy is an optically homogeneous Beer-Lambert medium characterized by a single LAD and $k_c$;
+2. the transmittance of translucent shading material is independent of incidence angle (fixed $\tau_{\text{mat}}$);
+3. building surfaces are opaque and non-reflecting (ground reflection is handled analytically in Section 4.3).
 
 ---
 
-## 6. Inverter and MPPT Model (InverterMPPTModel.cs)
+## 4 Irradiance on Tilted Surfaces
 
-### 7.1 PVWatts Inverter Model
+The front-side total irradiance is the sum of direct, diffuse and ground-reflected components:
 
-Based on the PVWatts Version 5 model by Dobos (2014).
+$$G_{\text{front}} = G_{\text{dir}} + G_{\text{diff,eff}} + G_{\text{gr}}$$
 
-**Partial Load Efficiency Curve:**
+### 4.1 Direct Radiation
 
-$$\zeta = \frac{P_{\text{dc}}}{P_{\text{dc0}}}, \quad P_{\text{dc0}} = \frac{P_{\text{ac,rated}}}{\eta_{\text{nom}}}$$
+$$G_{\text{dir}} = I_{\text{DN}} \cdot \max(0, \cos\theta) \cdot \text{IAM}(\theta) \cdot \tau_{\text{DNI}}$$
 
-$$\text{PLR} = \begin{cases} -0.0162\zeta - 0.0059/\zeta + 0.9858 & 0.01 \leq \zeta \leq 1.2 \\ \zeta/0.01 \cdot \text{PLR}|_{\zeta=0.01} & \zeta < 0.01 \\ \text{PLR}|_{\zeta=1.2} \cdot \big[1 - 0.05(\zeta - 1.2)\big] & \zeta > 1.2 \end{cases}$$
+When $I_{\text{DN}} \leq 0$, $\cos\theta \leq 0$ or $\tau_{\text{DNI}} \leq 0.001$, $G_{\text{dir}} = 0$.
 
-$$\eta_{\text{op}} = \eta_{\text{nom}} \cdot \text{PLR}$$
+### 4.2 Diffuse Radiation
 
-$$P_{\text{ac}} = P_{\text{dc}} \cdot \eta_{\text{op}}$$
+First the full-hemisphere diffuse reference $G_{\text{diff,base}}$ on the tilted surface is evaluated (one of the two models below) and then weighted by the decomposed view factors:
 
-**Clipping:** If $P_{\text{ac}} > P_{\text{ac,rated}} \times \text{ClipRatio}$, output is limited and clipping loss is recorded.
+$$G_{\text{diff,eff}} = G_{\text{diff,base}} \left( F_{\text{SVF}} + F_{\text{TVF}} \cdot \tau_{\text{tree},l} + F_{\text{TRVF}} \cdot \tau_{\text{mat}} \right)$$
 
-**Nighttime Tare Loss:** If output $<$ TareLoss, output is set to 0.
+where the canopy diffuse transmission is $\tau_{\text{tree},l} = \exp(-k_c \cdot \text{LAD} \cdot l)$, and $l$ is the **characteristic canopy thickness**, taken as the vertical extent of the joint bounding box of all simplified canopy meshes:
 
-### 7.2 String Voltage Calculation
+$$l = \max\left(0,\; Z_{\max} - Z_{\min}\right)$$
 
-$$V_{\text{string}} = N_s \cdot V_{\text{mp}} \cdot \big[1 + \gamma_V \cdot (T_{\text{cell}} - 25)\big]$$
+Directions blocked by opaque obstacles ($F_{\text{OVF,opaque}}$) contribute nothing to diffuse radiation and hence do not appear in the expression.
 
-$$V_{\text{oc,string}} = N_s \cdot V_{\text{oc}} \cdot \big[1 + \gamma_{V_{\text{oc}}} \cdot (T_{\text{cell}} - 25)\big]$$
+**Isotropic model (Liu & Jordan, 1963)**:
 
-MPPT window check: If $V_{\text{string}} < V_{\text{min}}$ or $V_{\text{string}} > V_{\text{max}}$, or $V_{\text{oc,string}} > V_{\text{max}} + 100$ V, the inverter shuts down.
+$$G_{\text{diff,iso}} = I_{\text{DH}} \cdot \frac{1 + \cos\beta}{2}$$
+
+**Perez anisotropic model (Perez et al., 1990)**:
+
+$$G_{\text{diff,Perez}} = I_{\text{DH}} \left[ (1 - F_1)\frac{1 + \cos\beta}{2} + F_1 \frac{a}{b} + F_2 \sin\beta \right]$$
+
+with
+
+$$a = \max(0, \cos\theta), \qquad b = \max\!\left(\cos 85°,\; \cos Z\right)$$
+
+Sky brightness $\varepsilon$ and atmospheric clarity $\Delta$:
+
+$$\varepsilon = \frac{(I_{\text{DH}} + I_{\text{DN}})/I_{\text{DH}} + 5.535 \times 10^{-6} Z^3}{1 + 5.535 \times 10^{-6} Z^3}, \qquad \Delta = \frac{I_{\text{DH}} \, m}{1367}, \quad m = \frac{1}{\cos Z}$$
+
+Circumsolar coefficient $F_1$ and horizon coefficient $F_2$:
+
+$$F_1 = \max\!\left(0,\; f_{11} + f_{12}\Delta + f_{13} Z_{\text{rad}}\right) \cdot c_{\text{cs}}, \qquad F_2 = \left(f_{21} + f_{22}\Delta + f_{23} Z_{\text{rad}}\right) \cdot c_{\text{hb}}$$
+
+where $Z_{\text{rad}} = Z\pi/180$, and $c_{\text{cs}}$, $c_{\text{hb}}$ are scaling factors for circumsolar and horizon brightening (default 1.0). Following Perez's original formulation only $F_1$ is clamped at zero; $F_2$ may be negative (representing horizon darkening). The coefficients $(f_{1j}, f_{2j})$ are selected from 8 bins of $\varepsilon$ (Perez et al., 1990, Table 1):
+
+| Bin | $\varepsilon$ range | $f_{11}$ | $f_{12}$ | $f_{13}$ | $f_{21}$ | $f_{22}$ | $f_{23}$ |
+|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| 1 | $<1.065$ | −0.008 | 0.588 | −0.062 | −0.060 | 0.072 | −0.022 |
+| 2 | $1.065$–$1.230$ | 0.130 | 0.683 | −0.151 | −0.019 | 0.066 | −0.029 |
+| 3 | $1.230$–$1.500$ | 0.330 | 0.487 | −0.221 | 0.055 | −0.064 | −0.026 |
+| 4 | $1.500$–$1.950$ | 0.568 | 0.187 | −0.295 | 0.109 | −0.152 | −0.014 |
+| 5 | $1.950$–$2.800$ | 0.873 | −0.392 | −0.362 | 0.226 | −0.462 | 0.001 |
+| 6 | $2.800$–$4.500$ | 1.132 | −1.237 | −0.412 | 0.288 | −0.823 | 0.056 |
+| 7 | $4.500$–$6.200$ | 1.060 | −1.600 | −0.359 | 0.264 | −1.127 | 0.131 |
+| 8 | $\geq 6.200$ | 0.678 | −0.327 | −0.250 | 0.156 | −1.377 | 0.251 |
+
+**Selection and fallback rules**:
+
+1. If the Perez model is disabled, or $I_{\text{DH}} \leq 0$, the isotropic model is used;
+2. If $Z \geq 90°$, or $I_{\text{GH}} > 0$ with $I_{\text{DH}}/I_{\text{GH}} < \eta_{\text{dd}}$ (default 0.01), the Perez formulation becomes numerically unstable at low diffuse fractions, so the model falls back to isotropic;
+3. When $F_{\text{SVF}} < 0.3$, the visible sky patch is too small for anisotropy to be meaningful; the isotropic reference is used with the decomposed-view-factor weighting (an engineering treatment for urban canyons).
+
+### 4.3 Ground Reflection
+
+The analytic ground-reflected irradiance without occlusion:
+
+$$G_{\text{gr}} = I_{\text{GH}} \cdot \rho_g \cdot \frac{1 - \cos\beta}{2}$$
+
+where $\rho_g$ is the ground albedo (default 0.2; grass ≈0.2, concrete ≈0.3, snow 0.6–0.8).
+
+### 4.4 Total Irradiance
+
+$$G_{\text{front}} = \max\!\left(0,\; G_{\text{dir}} + G_{\text{diff,eff}} + G_{\text{gr}}\right)$$
+
+Hourly values are accumulated with the hourly time step: EPW hourly irradiance is numerically equal to the hourly mean W/m², so with a 1 h step the cumulative value equals Wh/m².
 
 ---
 
-## 7. Radiation Simulation Engine (NeosRadSim.cs)
+## 5 Bifacial PV Model
 
-### 7.1 Input Parameters
+### 5.1 Rear-Side Irradiance
 
-| Index | Parameter | Type | Description |
+Rear irradiance combines ground reflection, sky diffuse, and (when the sun lies behind the module) direct beam, in view-factor form (the simplified engineering model of Marion et al., 2017):
+
+$$G_{\text{rear}} = \left( I_{\text{GH}}\,\rho_g\,F_{r\to g}\,S_f + I_{\text{DH}}\,F_{r\to \text{sky}}\,F_{\text{SVF,rear}} + \max(0, I_{\text{DN}})\max(0,\cos\theta_r)\,S_f \right) f_{\text{rg}}$$
+
+with
+
+$$F_{r\to g} = \frac{1+\cos\beta}{2}, \qquad F_{r\to \text{sky}} = \frac{1-\cos\beta}{2}$$
+
+- $\cos\theta_r = (-\vec{n}) \cdot \vec{s}$ is the incidence cosine on the rear normal, non-zero only when the sun is behind the module;
+- $F_{\text{SVF,rear}}$ is obtained from rear ray tracing (Section 3.2), not from $(1-F_{\text{SVF}})$, whose implicit assumption ("what is blocked from the front is visible from the rear") is physically wrong;
+- $f_{\text{rg}}$ is an empirical rear-irradiance correction factor (default 1.0);
+- $S_f$ is the **inter-row shading correction**, estimating how adjacent rows block ground-reflected and rear-incident direct radiation:
+
+$$S_f = \text{clip}\!\left(\frac{1}{1 + 0.5\,(H/D)\sin\beta},\; 0.1,\; 1.0\right)$$
+
+where $H$ is the module centroid height above ground and $D$ the row spacing. The larger the aspect ratio $H/D$ (denser rows, taller modules), the smaller $S_f$. When $D \leq 0.01$ m or $H \leq 0.01$ m (geometry undefined), $S_f = 1$.
+
+**Scope note**: $S_f$ relies on the **regular infinite array** assumption (equal heights, uniform spacing, parallel rows, infinite horizontal ground). For arbitrary layouts the model infers $H$ and $D$ from the input geometry to minimize the mismatch, but it remains an engineering approximation. A rigorous treatment of rear ground-reflection occlusion would require casting rays from every rear face toward the ground and testing intersections with all module meshes — computationally expensive and requiring an explicit ground definition. For irregular arrays $D$ may be set to 100 m to disable the inter-row correction.
+
+### 5.2 Rear-Side Power
+
+Rear DC power uses the gross area, the front temperature-corrected efficiency and the bifaciality factor:
+
+$$P_{\text{rear}} = G_{\text{rear}} \cdot A \cdot \eta(T_{\text{cell}}) \cdot \phi_{\text{bi}}$$
+
+where $A$ is the gross area and $\phi_{\text{bi}}$ the bifaciality factor (rear/front efficiency ratio, default 0.7, typically 0.65–0.90). Because $\eta$ is already referenced to the gross area, `ActiveAreaRatio` is not applied again (passed as 1.0). The bifacial gain ratio is useful for reporting:
+
+$$\text{BG} = \text{clip}\!\left(\frac{G_{\text{rear}}}{G_{\text{front}}}\,\phi_{\text{bi}},\; 0,\; 1\right)$$
+
+Rear irradiance also enters the cell heat balance weighted by $\phi_{\text{bi}}$:
+
+$$G_{\text{cell}} = G_{\text{front}} + \phi_{\text{bi}} \cdot G_{\text{rear}}$$
+
+i.e. radiation absorbed on the rear of a bifacial module contributes to module heating.
+
+### 5.3 Automatic Array-Geometry Inference
+
+When the row spacing $D$ or module height $H$ is negative (default $-1$), both are inferred from the input geometry. Inference is performed **per module** (the mean of all face centers/normals of one module is one sample) so that face-to-face gaps inside a module are not mistaken for row spacing.
+
+- **Module height**: $H = \overline{Z} - Z_{\min}$, clamped to $[0.1, 50]$ m;
+- **Row spacing**: the horizontal projection of the mean normal defines the row-separation direction $\hat{r} = \text{normalize}(\bar{n}_x, \bar{n}_y, 0)$ (for a south-facing tilted array, adjacent rows are stacked along the horizontal normal projection while modules within a row are aligned perpendicular to it); module centers are projected onto $\hat{r}$, sorted, and the positive adjacent differences ($>0.01$ m) are collected; outliers are removed by the interquartile-range (IQR) criterion and the mean (or median if too few samples) is taken, clamped to $[0.5, 50]$ m;
+- **Confidence**: from the coefficient of variation of the gaps, $\text{confidence} = \text{clip}(1 - 2\,\text{CV},\; 0.1,\; 1.0)$; on failure the defaults $D=2.0$ m and $H=1.0$ m are used.
+
+---
+
+## 6 Cell Temperature and Efficiency Correction
+
+### 6.1 Faiman Model
+
+When wind data are available, the Faiman (2008) heat-balance model is preferred:
+
+$$T_{\text{cell}} = T_a + \frac{G_{\text{cell}}}{U_0 + U_1 v_w}$$
+
+where $T_a$ is ambient temperature (°C), $v_w = \max(0, v_{\text{EPW}} \cdot f_w)$ is wind speed (m/s; $f_w$ is the wind-speed factor, default 1.0), and $U_0$, $U_1$ are mounting-dependent heat-loss coefficients:
+
+| Mounting | $U_0$ [W/(m²·K)] | $U_1$ [W/(m²·K)/(m/s)] | Physical character |
 |:---:|:---:|:---:|:---|
-| 0 | EPW File | Text | EPW weather file path |
-| 1 | Obstacles | Brep List | Environmental obstacles (optional) |
-| 2 | Measurement Surfaces | Brep List | Surfaces to be measured (PV panels or sensor surfaces) |
-| 3 | Time Settings | Generic | Time settings (optional) |
-| 4 | PV Settings | Generic | PV module settings (optional) |
-| 5 | Temperature Settings | Generic | Temperature model settings (optional) |
-| 6 | Sky Model Settings | Generic | Sky model settings (optional) |
-| 7 | Raytracing Settings | Generic | Ray tracing settings (optional) |
-| 8 | Inverter Settings | Generic | Inverter settings (optional) |
-| 9 | Output Folder | Text | Result output folder (optional) |
-| 10 | Run | Boolean | Execution switch |
+| FreeStanding | 25.0 | 6.84 | Best rear ventilation, lowest temperature |
+| RoofMounted | 20.0 | 5.70 | Rear ventilation gap |
+| BuildingIntegrated | 15.0 | 4.50 | Limited rear ventilation, highest temperature |
+| Concentrator | 30.0 | 8.00 | Active cooling |
 
-### 7.2 Output Results (6 Category Files)
+$U_0$ represents constant heat losses (conduction, natural convection, radiation) while $U_1 v_w$ represents wind-driven forced convection. The denominator is floored at 0.1 W/(m²·K).
 
-| File | Content |
-|:---:|:---|
-| GeometryResult.txt | Mesh data, face centers, normal vectors, areas, tilt angles, solar vectors |
-| ViewResult.txt | Front/rear SVF, front/rear OVF (opaque-only), front/rear TVF, front/rear TRVF |
-| SunRadiationResult.txt | Sunshine hours, hourly/cumulative radiation (front/rear) |
-| PVInfoResult.txt | Cell temperature, effective irradiance, clipping loss, inverter loss |
-| DCResult.txt | Hourly/cumulative DC power generation (front/rear) |
-| ACResult.txt | Hourly/cumulative AC power generation (front/rear) |
+### 6.2 NOCT Model
 
-### 7.3 Simulation Flow
+When wind speed is missing or "no wind correction" is selected, the NOCT model is used:
 
-1. Read EPW meteorological data → parse latitude, longitude, time zone, elevation
-2. Surface meshing → use Geometry.Core to generate regular grids
-3. Calculate decomposed view factors → Fibonacci hemisphere sampling + ray tracing
-   - SVF (sky), OVF_opaque (opaque only), TVF (tree detail), TRVF (translucent shade)
-4. If in bifacial mode → additionally calculate rear-side decomposed view factors
-5. **Hourly loop:**
-   - NREL-SPA solar position calculation
-   - Shadow detection (direct solar ray tracing)
-   - Tilted surface irradiance = direct (with IAM) + diffuse (Perez/isotropic with TVF/TRVF correction) + ground reflection
-   - Module temperature (Faiman/NOCT/Sandia)
-   - Temperature-corrected efficiency
-   - DC power generation
-   - If in bifacial mode → rear-side irradiance + bifacial gain
-   - If in inverter mode → DC-AC conversion (with clipping and MPPT window check)
-6. Save 6 categories of result files
+$$T_{\text{cell}} = T_a + \frac{\text{NOCT} - 20}{800} \cdot G_{\text{cell}} \cdot R_{\text{th}}$$
 
----
+where NOCT is the nominal operating cell temperature under standard test conditions (800 W/m², 20 °C, 1 m/s; default 45 °C). Because NOCT is measured on reference modules of about 10% efficiency, whereas higher-efficiency modules convert more radiation into electricity and generate less heat, the temperature **rise** is scaled by a thermal ratio:
 
-## 7. Settings Component Parameter Summary
+$$R_{\text{th}} = \text{clip}\!\left(\frac{1 - \eta_{\text{STC}}}{1 - \eta_{\text{ref}}},\; 0.5,\; 2.0\right)$$
 
-### 7.1 PV Settings (PVSettings.cs)
+where $\eta_{\text{ref}}$ is the reference efficiency at which NOCT was measured (default 0.10).
 
-| Parameter | Unit | Default | Description |
-|:---:|:---:|:---:|:---|
-| Enable Bifacial | - | false | Enable bifacial PV calculation |
-| Grid Resolution | m | 0.5 | Analysis grid size |
-| Efficiency | - | 0.20 | STC module efficiency |
-| Active Area Ratio | - | 0.9 | Active area ratio |
-| Albedo | - | 0.2 | Ground albedo |
-| Bifaciality Factor | - | 0.7 | Bifaciality factor |
-| Row Spacing | m | -1 | Row spacing (-1=auto-infer) |
-| Module Height | m | -1 | Module height (-1=auto-infer) |
-| Rear Gain Factor | - | 1.0 | Rear-side gain empirical correction |
-| IAM Coefficient | - | 0.05 | Incidence angle modifier coefficient $b_0$ |
-| System Loss Factor | - | 0.14 | Total system loss rate (14%) |
+### 6.3 Model Selection
 
-### 7.2 Temperature Settings (PVTemperatureModelSettings.cs)
+The unified temperature selector applies:
 
-| Parameter | Unit | Default | Description |
-|:---:|:---:|:---:|:---|
-| Enable Temperature Model | - | true | Enable temperature correction |
-| NOCT | °C | 45 | Nominal operating cell temperature |
-| Temp Coefficient | %/°C | -0.4 | Power temperature coefficient |
-| Temp Coeff Is Percent | - | true | Whether the coefficient is in percent form |
-| Wind Speed Factor | - | 1.0 | Wind speed multiplier |
-| Mounting Type | - | 0 | 0=free-standing / 1=roof-mounted / 2=BIPV / 3=no wind correction |
-| NOCT Reference Efficiency | - | 0.10 | NOCT test reference efficiency |
+$$T_{\text{cell}} = \begin{cases} \text{Faiman}(T_a, G_{\text{cell}}, v_w, \text{mount}) & v_w > 0.01 \ \text{and}\ \text{mount} \neq \text{NoWindCorrection} \\[4pt] \text{NOCT}(T_a, G_{\text{cell}}, \text{NOCT}, \eta, \eta_{\text{ref}}) & \text{otherwise} \end{cases}$$
 
-### 7.3 Sky Model Settings (SkyModelSettings.cs)
+The threshold of 0.01 m/s distinguishes EPW missing values (clamped to 0 by the caller) from genuinely calm conditions: with missing wind the model reverts to NOCT instead of feeding $v_w=0$ into Faiman and producing unrealistically high temperatures. The core library also provides the Sandia empirical model $T_{\text{module}} = T_a + G\,e^{a + b v_w}$, $T_{\text{cell}} = T_{\text{module}} + (G/1000)\,\Delta T$ (King et al., 2004; defaults $a=-3.47$, $b=-0.0594$, $\Delta T=3$ °C) as a replaceable implementation.
 
-| Parameter | Unit | Default | Description |
-|:---:|:---:|:---:|:---|
-| Use Perez Model | - | false | Use Perez anisotropic model |
-| Horizon Coefficient | - | 1.0 | Horizon brightening component scaling |
-| Circumsolar Coefficient | - | 1.0 | Circumsolar brightening component scaling |
-| Diffuse Ratio Threshold | - | 0.01 | DHI/GHI minimum threshold |
+### 6.4 Temperature-Corrected Efficiency
 
-### 7.4 Raytracing Settings (RaytracingSettings.cs)
+$$\eta(T_{\text{cell}}) = \eta_{\text{STC}} \cdot \max\!\left(0,\; 1 + \gamma\,(T_{\text{cell}} - 25)\right)$$
 
-| Parameter | Unit | Default | Description |
-|:---:|:---:|:---:|:---|
-| SVF Sample Count | - | 500 | Number of hemisphere sampling directions |
-| SVF Ray Offset | m | 0.01 | SVF ray starting point offset |
-| Shadow Ray Offset | m | 0.001 | Shadow ray starting point offset |
-| Max Trace Distance | m | 10000 | Maximum tracing distance |
+where $\eta_{\text{STC}}$ is the STC efficiency (default 0.20) and $\gamma$ the maximum-power temperature coefficient: if entered as a percentage (default $-0.4$ %/°C) then $\gamma = \gamma_{\%}/100$, otherwise the absolute value is used (e.g. $-0.004$ /°C). Typical crystalline-silicon values are $-0.35$ to $-0.45$ %/°C. With the temperature model disabled, $T_{\text{cell}}$ equals ambient temperature and the efficiency is not corrected.
 
-### 7.5 Inverter MPPT Settings (InverterMPPTSettings.cs)
+### 6.5 DC Power
 
-| Parameter | Unit | Default | Description |
-|:---:|:---:|:---:|:---|
-| Enable Inverter Model | - | true | Enable DC-AC conversion |
-| Rated AC Power | W | 10000 | Inverter rated AC power |
-| Nominal Efficiency | - | 0.96 | Nominal efficiency |
-| MPPT Min Voltage | V | 200 | Minimum MPPT voltage |
-| MPPT Max Voltage | V | 800 | Maximum MPPT voltage |
-| Clipping Ratio | - | 1.0 | AC clipping ratio |
-| Night Tare Loss | W | 5 | Nighttime tare loss |
-| Nominal Vmp | V | 35 | Module STC maximum power point voltage |
-| Temp Coeff Voltage | 1/°C | -0.004 | Vmp temperature coefficient |
-| Nominal Voc | V | 42 | Module STC open-circuit voltage |
-| Temp Coeff Voc | 1/°C | -0.003 | Voc temperature coefficient |
+Front-side DC energy (hourly step):
 
-### 7.6 Time Settings (TimeSettings.cs)
+$$E_{\text{DC,front}} = \frac{G_{\text{front}} \cdot A \cdot \eta(T_{\text{cell}})}{1000} \cdot (1 - f_{\text{loss}})$$
 
-| Parameter | Unit | Default | Description |
-|:---:|:---:|:---:|:---|
-| Start Month | - | 1 | Start month |
-| Start Day | - | 1 | Start day |
-| Start Hour | - | 0 | Start hour (0–23) |
-| End Month | - | 12 | End month |
-| End Day | - | 31 | End day |
-| End Hour | - | 23 | End hour (0–23) |
+Rear side:
+
+$$E_{\text{DC,rear}} = \frac{P_{\text{rear}}}{1000} \cdot (1 - f_{\text{loss}})$$
+
+Total DC energy $E_{\text{DC}} = E_{\text{DC,front}} + E_{\text{DC,rear}}$. The system loss factor $f_{\text{loss}}$ (default 0.14, i.e. 14%) covers losses not explicitly modelled: soiling, mismatch, DC/AC wiring, connections, light-induced degradation, availability, snow and ageing. Shading, temperature, IAM, inverter losses and bifacial gain are already computed by the model and must **not** be included in $f_{\text{loss}}$.
 
 ---
 
-## 8. References
+## 7 Inverter and MPPT Model
 
-1. Reda, I., & Andreas, A. (2004). Solar position algorithm for solar radiation applications. *Solar Energy*, 76(5), 577-589. https://doi.org/10.1016/j.solener.2003.12.003
+### 7.1 String Configuration
 
-2. Liu, B.Y.H., & Jordan, R.C. (1963). The long-term average performance of flat-plate solar energy collectors. *Solar Energy*, 7(2), 53-74. https://doi.org/10.1016/0038-092X(63)90006-9
+In real PV systems the number of modules per string is fixed at installation and does not change hourly with operating temperature. The model determines the modules per string $N_s$ once at initialization under STC (when the input $N_s \leq 0$) and keeps it fixed through the hourly loop via a `ref` parameter, avoiding modification of a shared configuration object across components.
 
-3. Perez, R., Seals, R., Ineichen, P., Stewart, R., & Menicucci, D. (1987). A new simplified version of the Perez diffuse irradiance model for tilted surfaces. *Solar Energy*, 39(3), 221-231. https://doi.org/10.1016/0038-092X(87)80031-2
+Let the MPPT window be $[V_{\min}, V_{\max}]$, the STC module parameters $V_{\text{mp}}, V_{\text{oc}}$, and the voltage temperature coefficients $\gamma_V$, $\gamma_{V_{\text{oc}}}$. With hard constraints that the cold ($-10$ °C) open-circuit voltage must not exceed the absolute limit and the hot ($70$ °C) operating voltage must not fall below the lower bound, the MPPT window centre is the target voltage:
 
-4. Perez, R., Ineichen, P., Seals, R., Michalsky, J., & Stewart, R. (1990). Modeling daylight availability and irradiance components from direct and global irradiance. *Solar Energy*, 44(5), 271-289. https://doi.org/10.1016/0038-092X(90)90055-H
+$$N_{\max}^{\text{Voc}} = \left\lfloor \frac{V_{\max} + 100}{V_{\text{oc}}\left(1 + \gamma_{V_{\text{oc}}}(-10 - 25)\right)} \right\rfloor, \quad N_{\max}^{\text{STC}} = \left\lfloor \frac{V_{\max}}{V_{\text{mp}}} \right\rfloor$$
 
-5. Marion, B., MacAlpine, S., Deline, C., Asgharzadeh, A., Toor, F., Riley, D., Stein, J., & Hansen, C. (2017). A practical irradiance model for bifacial PV modules. In *2017 IEEE 44th Photovoltaic Specialist Conference (PVSC)*, pp. 1537-1542. https://doi.org/10.1109/PVSC.2017.8366263
+$$N_{\min}^{\text{hot}} = \left\lceil \frac{V_{\min}}{V_{\text{mp}}\left(1 + \gamma_V(70 - 25)\right)} \right\rceil, \quad N_{\text{mid}} = \left\lfloor \frac{(V_{\min}+V_{\max})/2}{V_{\text{mp}}} \right\rfloor$$
 
-6. Fuentes, M.K. (1987). A Simplified Thermal Model for Flat-Plate Photovoltaic Arrays. *Sandia National Laboratories Report*, SAND85-0330, Albuquerque, NM.
+$$N_s = \max\!\left(1,\; \max\!\left(N_{\min}^{\text{hot}},\; \min\!\left(\min(N_{\max}^{\text{Voc}}, N_{\max}^{\text{STC}}),\; N_{\text{mid}}\right)\right)\right)$$
 
-7. Faiman, D. (2008). Assessing the outdoor operating temperature of photovoltaic modules. *Progress in Photovoltaics: Research and Applications*, 16(4), 307-315. https://doi.org/10.1002/pip.813
+### 7.2 Voltage Window and Overvoltage Protection
 
-8. King, D.L., Boyson, W.E., & Kratochvil, J.A. (2004). Photovoltaic Array Performance Model. *Sandia National Laboratories Report*, SAND2004-3535, Albuquerque, NM.
+Each hour the actual string voltages (operating point and open-circuit point) are corrected for cell temperature:
 
-9. IEC 61215-1:2016. Terrestrial photovoltaic (PV) modules — Design qualification and type approval — Part 1: Test requirements. International Electrotechnical Commission, Geneva, 2016.
+$$V_{\text{string}} = N_s \, V_{\text{mp}} \left[1 + \gamma_V (T_{\text{cell}} - 25)\right]$$
 
-10. Dobos, A.P. (2014). PVWatts Version 5 Manual. *National Renewable Energy Laboratory Technical Report*, NREL/TP-6A20-62641, Golden, CO. https://doi.org/10.2172/1158421
+$$V_{\text{oc,string}} = N_s \, V_{\text{oc}} \left[1 + \gamma_{V_{\text{oc}}} (T_{\text{cell}} - 25)\right]$$
+
+Protection logic:
+
+1. **Start-up overvoltage protection**: if $V_{\text{oc,string}} > V_{\max} + 100$ V (the inverter's absolute DC withstand limit lies above the MPPT maximum), the inverter refuses to start and the output is zero;
+2. **MPPT window**: if $V_{\text{string}} < V_{\min}$ or $V_{\text{string}} > V_{\max}$, the fixed string cannot track the maximum power point and the output is zero.
+
+### 7.3 PVWatts Part-Load Efficiency
+
+DC–AC conversion follows the normalized PVWatts v5 efficiency curve (Dobos, 2012). The normalized DC input is:
+
+$$\zeta = \frac{P_{\text{DC}}}{P_{\text{DC0}}}, \qquad P_{\text{DC0}} = \frac{P_{\text{ac,rated}}}{\eta_{\text{nom}}}$$
+
+The part-load ratio is piecewise:
+
+$$\text{PLR}(\zeta) = \begin{cases}
+-0.0162\,\zeta - \dfrac{0.0059}{\zeta} + 0.9858, & 0.01 \leq \zeta \leq 1.2 \\[8pt]
+\dfrac{\zeta}{0.01} \cdot \text{PLR}(0.01), & \zeta < 0.01 \\[8pt]
+\text{PLR}(1.2) \cdot \left[1 - 0.05\,(\zeta - 1.2)\right], & \zeta > 1.2
+\end{cases}$$
+
+Within $\zeta \in [0.01, 1.2]$ the PLR is clamped to $[0,1]$. Since the polynomial equals 0.9637 at $\zeta = 1$, the operating efficiency is normalized by this reference so that the efficiency at rated power equals the nominal value:
+
+$$\eta_{\text{op}} = \text{clip}\!\left(\frac{\eta_{\text{nom}} \cdot \text{PLR}}{0.9637},\; 0,\; 0.99\right), \qquad P_{\text{AC}} = P_{\text{DC}} \cdot \eta_{\text{op}}$$
+
+When `EnableInverterModel = false`, $P_{\text{AC}} = P_{\text{DC}}$ directly.
+
+### 7.4 Clipping and Tare Loss
+
+- **AC clipping**: the maximum permitted AC power is $P_{\text{AC,max}} = P_{\text{ac,rated}} \cdot r_{\text{clip}}$ ($r_{\text{clip}}$ default 1.0). If $P_{\text{AC}} > P_{\text{AC,max}}$, $P_{\text{AC}}$ is set to $P_{\text{AC,max}}$ and the clipping loss recorded:
+$$P_{\text{clip}} = P_{\text{AC}} - P_{\text{AC,max}}$$
+- **Tare loss**: if $P_{\text{DC}} \leq 0$ the output is zero; if $P_{\text{AC}} < P_{\text{tare}}$ (default 5 W, control-electronics night load), the output is set to zero to avoid negative energy accumulation.
+
+### 7.5 Hourly Aggregation and Per-Face Allocation
+
+System-level AC conversion is performed hourly on the whole system: the total hourly DC energy gives the average DC power
+
+$$P_{\text{DC,h}} = \frac{E_{\text{DC}}(h) \cdot 1000}{\Delta t_h}$$
+
+from which $P_{\text{AC,h}}$ follows from Sections 7.2–7.4, giving system hourly AC energy $E_{\text{AC}}(h) = P_{\text{AC,h}}/1000 \cdot \Delta t_h$. Per-face AC output is allocated proportionally using the system conversion factor at that hour:
+
+$$f_{\text{AC}}(h) = \frac{P_{\text{AC,h}}}{P_{\text{DC,h}}}, \qquad E_{\text{AC},i}(h) = f_{\text{AC}}(h) \cdot E_{\text{DC},i}(h)$$
+
+Inverter loss (accumulated as $\sum_h \max(0, E_{\text{DC}} - E_{\text{AC}})$) and clipping loss are recorded separately.
+
+---
+
+## 8 System Operation and Time Handling
+
+- **Time range and year wrap**: the time settings specify the start and end hour-of-year (HOY). If the end HOY is smaller than the start HOY, the period wraps across the year boundary and is enumerated modulo the number of hours:
+$$\text{hoy}_k = (\text{hoy}_{\text{start}} + k) \bmod N_{\text{hours}}, \qquad k = 0, \dots, N-1$$
+- **Night and zero-radiation periods**: when $I_{\text{DN}} \leq 0$ and $I_{\text{DH}} \leq 0$, or SPA fails, or $Z \geq 90.8334°$, zero is still written into all hourly arrays to keep the hourly series aligned (in particular the front and rear arrays have identical length), and the cell temperature is recorded as ambient temperature.
+- **EPW contract**: the present implementation uses hourly EPW records as the input basis (each record represents 1 h interval-mean irradiance, sampled at the mid-point of the full hour plus 30 min); the time step $\Delta t_h$ is taken from the EPW record time-step information.
+- **System loss**: $f_{\text{loss}}$ is clamped to $[0,1]$ with a multiplier $1 - f_{\text{loss}}$ applied to both front and rear DC energy.
+
+---
+
+## 9 Program Implementation
+
+### 9.1 Workflow
+
+1. **Parameter parsing**: read EPW, ObstacleSet, measurement surfaces (Breps) and the settings objects; default configurations are used when absent.
+2. **Meshing**: for each valid face of each Brep, `FaceMesher.CreateGriddedMesh` generates a regular grid at resolution $r_{\text{grid}}$ (default 0.5 m); normals are unified with `BrepMeshing.ShouldFlipNormals`; face centre, normal, area and tilt angle are extracted per face element.
+3. **Obstacle assembly**: the ObstacleSet provides the view-factor meshes (opaque + tree detail + translucent) and the direct-transmission meshes; the PV meshes are merged into the opaque obstacle set for direct calculation.
+4. **Geometry inference**: if bifacial mode is enabled and $D$ or $H$ is negative, they are inferred as in Section 5.3.
+5. **View factors**: `CalculateSVF` computes the four front decomposed view factors; in bifacial mode `CalculateRearSVF` computes the four rear ones. Parallelization is over panels, with an exception guard inside `Parallel.For` that falls back to "fully occluded".
+6. **Hourly loop**: night test → SPA → sun vector → batched direct transmission factors → per-face irradiance, rear irradiance, cell temperature, efficiency, DC energy → system-level inverter conversion → per-face AC allocation.
+7. **Result assembly**: results are written into `RadiationSimulationResult` and exported with the invariant culture (`InvariantCulture`) to categorized files in the output folder; reader components test triangular entries and clean empty entries so that hourly series stay consistent.
+
+### 9.2 Numerical and Implementation Details
+
+- Solar position and illumination angles are explicitly converted between SI units and degrees/radians; all cosines/sines are clamped to avoid domain errors in $\arccos$;
+- The direct transmission factor is computed in batch in parallel by `HumanExposureModel.CalculateDNIExposureFactorsBatch`, called with body height 0 and sample count 1, so the ray origin is the face centre itself with no normal offset; self-intersection is excluded by the $t > 0.001$ m threshold, and the maximum trace distance equals the shadow-ray limit;
+- Occlusion tests use RhinoCommon `Intersection.MeshRay` (distances accepted in $(0.001, d_{\max}]$); canopy path lengths use `Intersection.MeshLine` to collect all intersections and apply the odd/even entry rule;
+- The shadow-ray offset (default 0.001 m) shifts the origin along the sun direction and is used for the binary rear-sunshine test and the no-transmission fallback branch; the SVF ray offset (default 0.01 m) shifts the origin along the face normal and is used for view-factor rays;
+- Cell temperature and efficiency are computed per face (each face has its own irradiance, occlusions and rear irradiance), while the system-level inverter conversion uses the arithmetic mean of face temperatures as the string temperature input;
+- Fallback guards: Faiman denominator floor 0.1, NOCT thermal ratio clamped to $[0.5, 2.0]$, efficiency correction factor non-negative, incidence cosine clamped to $[-1,1]$, and all final irradiances non-negative.
+
+### 9.3 Result Categories
+
+Results are organized by physical category: geometry (mesh, face centres, normals, areas, tilt angles, sun vectors), view (front/rear SVF and decomposed view factors), sun radiation (sunshine hours, hourly and cumulative front/rear irradiance), PV module info (cell temperature, effective irradiance, clipping and inverter losses), DC (hourly and cumulative front/rear DC energy), AC (hourly and cumulative front/rear AC energy).
+
+---
+
+## 10 Parameter Summary
+
+### 10.1 PV System Settings (PVSet)
+
+| Parameter | Symbol | Unit | Default | Description |
+|:---|:---:|:---:|:---:|:---|
+| Enable Bifacial | — | — | false | Enable rear-side bifacial calculation |
+| Grid Resolution | $r_{\text{grid}}$ | m | 0.5 | Face-mesh resolution |
+| Efficiency | $\eta_{\text{STC}}$ | — | 0.20 | STC module efficiency (gross-area basis) |
+| Active Area Ratio | $\phi_{\text{active}}$ | — | 0.9 | Retained parameter; not applied again because efficiency is gross-area based |
+| Albedo | $\rho_g$ | — | 0.2 | Ground reflectance |
+| Bifaciality Factor | $\phi_{\text{bi}}$ | — | 0.7 | Rear/front efficiency ratio |
+| Row Spacing | $D$ | m | −1 (auto) | Row spacing; ≤0 triggers inference |
+| Module Height | $H$ | m | −1 (auto) | Module centroid height; ≤0 triggers inference |
+| Rear Gain Factor | $f_{\text{rg}}$ | — | 1.0 | Empirical rear-irradiance correction |
+| IAM Coefficient | $b_0$ | — | 0.05 | Incidence-angle modifier coefficient |
+| System Loss Factor | $f_{\text{loss}}$ | — | 0.14 | Aggregate system loss rate |
+
+### 10.2 Temperature Model Settings (TempSet)
+
+| Parameter | Symbol | Unit | Default | Description |
+|:---|:---:|:---:|:---:|:---|
+| Enable Temperature Model | — | — | true | Enable cell temperature and efficiency correction |
+| NOCT | — | °C | 45 | Nominal operating cell temperature (clamped 30–80) |
+| Temp Coefficient | $\gamma_{\%}$ or $\gamma$ | %/°C or 1/°C | −0.4 | Power temperature coefficient (clamped [−1, 0]) |
+| Temp Coeff Is Percent | — | — | true | Whether the coefficient unit is %/°C |
+| Wind Speed Factor | $f_w$ | — | 1.0 | Wind-speed scaling factor (floor 0.1) |
+| Mounting Type | — | — | 0 (FreeStanding) | 0/1/2/3 = FreeStanding / RoofMounted / BuildingIntegrated / NoWindCorrection |
+| NOCT Reference Efficiency | $\eta_{\text{ref}}$ | — | 0.10 | Reference efficiency at NOCT measurement (0.01–0.5) |
+
+### 10.3 Inverter Settings (InvSet)
+
+| Parameter | Symbol | Unit | Default | Description |
+|:---|:---:|:---:|:---:|:---|
+| Enable Inverter Model | — | — | true | Enable DC–AC conversion and MPPT |
+| Rated AC Power | $P_{\text{ac,rated}}$ | W | 10000 | Inverter rated AC power (floor 100) |
+| Nominal Efficiency | $\eta_{\text{nom}}$ | — | 0.96 | Nominal efficiency (clamped 0.85–0.999) |
+| MPPT Min Voltage | $V_{\min}$ | V | 200 | Minimum MPPT DC voltage |
+| MPPT Max Voltage | $V_{\max}$ | V | 800 | Maximum MPPT DC voltage (≥$V_{\min}+10$) |
+| Clipping Ratio | $r_{\text{clip}}$ | — | 1.0 | Clipping-limit multiplier (floor 0.5) |
+| Night Tare Loss | $P_{\text{tare}}$ | W | 5 | Night tare-loss threshold |
+| Nominal Vmp | $V_{\text{mp}}$ | V | 35 | Module STC maximum-power voltage |
+| Temp Coeff Voltage | $\gamma_V$ | 1/°C | −0.004 | Vmp temperature coefficient (clamped [−0.01, 0]) |
+| Nominal Voc | $V_{\text{oc}}$ | V | 42 | Module STC open-circuit voltage |
+| Temp Coeff Voc | $\gamma_{V_{\text{oc}}}$ | 1/°C | −0.003 | Voc temperature coefficient (clamped [−0.01, 0]) |
+
+### 10.4 Sky Model Settings (SkySet)
+
+| Parameter | Symbol | Unit | Default | Description |
+|:---|:---:|:---:|:---:|:---|
+| Use Perez Model | — | — | false | false uses isotropic sky |
+| Horizon Coefficient | $c_{\text{hb}}$ | — | 1.0 | Horizon-brightening scaling |
+| Circumsolar Coefficient | $c_{\text{cs}}$ | — | 1.0 | Circumsolar-brightening scaling |
+| Diffuse Ratio Threshold | $\eta_{\text{dd}}$ | — | 0.01 | Fallback to isotropic when DHI/GHI is below this (0.001–1.0) |
+
+### 10.5 Raytracing Settings (RaySet)
+
+| Parameter | Symbol | Unit | Default | Description |
+|:---|:---:|:---:|:---:|:---|
+| SVF Sample Count | $N$ | — | 500 | Number of hemisphere sample directions (10–10000) |
+| SVF Ray Offset | $d_{\text{off}}$ | m | 0.01 | Normal offset of view-factor rays |
+| Shadow Ray Offset | — | m | 0.001 | Offset of direct shadow rays |
+| Max Trace Distance | $d_{\max}$ | m | 10000 | Maximum trace distance for shadow rays and view-factor rays |
+
+### 10.6 Obstacle-Set Parameters (ObstacleSet)
+
+| Parameter | Symbol | Unit | Default / example | Description |
+|:---|:---:|:---:|:---:|:---|
+| Extinction Coefficient | $k_c$ | — | 0.5 | Canopy extinction coefficient for direct and diffuse Beer-Lambert transmission |
+| Leaf Area Density | LAD | m²/m³ | — | Leaf area density, jointly determining transmission with $k_c$ |
+| Translucent Transmittance | $\tau_{\text{mat}}$ | — | 0.05 | Material transmittance of translucent shades |
+| Tree Canopy Meshes | — | — | — | Used only for path length $s$ and characteristic thickness $l$; not classified as occluder |
+
+---
+
+## 11 References
+
+1. ASHRAE. *ASHRAE Handbook — HVAC Applications*, Chapter 35: Solar Energy Use. American Society of Heating, Refrigerating and Air-Conditioning Engineers.
+2. Campbell, G. S., & Norman, J. M. (1998). *An Introduction to Environmental Biophysics* (2nd ed.). Springer.
+3. Dobos, A. P. (2012). *PVWatts Version 5 Manual*. NREL/TP-6A20-62641. National Renewable Energy Laboratory.
+4. Faiman, D. (2008). Assessing the outdoor operating temperature of photovoltaic modules. *Progress in Photovoltaics: Research and Applications*, 16(4), 307–315.
+5. IEC. (2009). *IEC 60891: Photovoltaic devices — Procedures for temperature and irradiance corrections to measured I–V characteristics*.
+6. IEC. (2016). *IEC 61215-1: Terrestrial photovoltaic (PV) modules — Design qualification and type approval — Part 1: Test requirements*.
+7. King, D. L., Boyson, W. E., & Kratochvil, J. A. (2004). *Photovoltaic Array Performance Model*. SAND2004-3535. Sandia National Laboratories.
+8. Liu, B. Y. H., & Jordan, R. C. (1963). The long-term average performance of flat-plate solar-energy collectors. *Solar Energy*, 7(2), 53–74.
+9. Marion, B., MacAlpine, S., Saavedra, C., et al. (2017). *A Practical Irradiance Model for Bifacial PV Modules*. NREL/TP-6A20-67847. National Renewable Energy Laboratory.
+10. Perez, R., Seals, R., Ineichen, P., Stewart, R., & Menicucci, D. (1987). A new simplified version of the Perez diffuse irradiance model for tilted surfaces. *Solar Energy*, 39(3), 221–231.
+11. Perez, R., Ineichen, P., Seals, R., Michalsky, J., & Stewart, R. (1990). Modeling daylight availability and irradiance components from direct and global irradiance. *Solar Energy*, 44(5), 271–289.
+12. Reda, I., & Andreas, A. (2004). Solar position algorithm for solar radiation applications. *Solar Energy*, 76(5), 577–589.
+13. Ross, J. (1981). *The Radiation Regime and Architecture of Plant Stands*. Dr. W. Junk Publishers.

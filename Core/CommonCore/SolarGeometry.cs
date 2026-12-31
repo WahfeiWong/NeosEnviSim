@@ -90,12 +90,12 @@ namespace Common.Core
             double phi = Math.PI * (3.0 - Math.Sqrt(5.0)); // Golden angle ~2.39996 rad
 
             // FIXED: Generate exactly 'count' directions over the upper hemisphere only.
-            // Map index i to z in [1, 0] (upper hemisphere only) using equal-area distribution.
+            // Equal-area sampling of the hemisphere requires z to be uniform in [0, 1]
+            // (solid angle element dOmega = dphi dz); z = sqrt(1 - i/count) would bias
+            // the samples towards the zenith.
             for (int i = 0; i < count; i++)
             {
-                // Equal-area mapping: z = sqrt(1 - i/count) gives uniform distribution
-                // over the hemisphere solid angle. Use z in [1, 0].
-                double z = Math.Sqrt(1.0 - (double)i / count);
+                double z = 1.0 - (i + 0.5) / count;
                 double radius = Math.Sqrt(Math.Max(0.0, 1.0 - z * z));
                 double theta = phi * i;
                 double x = Math.Cos(theta) * radius;

@@ -372,14 +372,30 @@ namespace Common.Core
             EndMonth = 12; EndDay = 31; EndHour = 23;
         }
 
-        public void GetHourRange(out int startHoy, out int endHoy, int maxHoy = 8759)
+        /// <summary>
+        /// Returns the hour-of-year range of the analysis period.
+        /// With allowWrap = true, a period whose end lies before its start
+        /// (e.g. 11/01 - 02/28) is returned with endHoy &lt; startHoy and must be
+        /// enumerated with wrap-around by the caller; otherwise it is collapsed to
+        /// the start hour (legacy behaviour).
+        /// </summary>
+        public void GetHourRange(out int startHoy, out int endHoy, int maxHoy = 8759, bool allowWrap = false)
         {
             bool isLeapYear = maxHoy >= 8783;
             startHoy = DateToHoy(StartMonth, StartDay, StartHour, isLeapYear);
             endHoy = DateToHoy(EndMonth, EndDay, EndHour, isLeapYear);
-            if (endHoy < startHoy) endHoy = startHoy;
+            if (endHoy < startHoy && !allowWrap) endHoy = startHoy;
             if (startHoy < 0) startHoy = 0;
             if (endHoy > maxHoy) endHoy = maxHoy;
+        }
+
+        /// <summary>
+        /// Number of hours in the range, including wrap-around across the year end.
+        /// </summary>
+        public static int GetHourCount(int startHoy, int endHoy, int hourCount)
+        {
+            if (endHoy >= startHoy) return endHoy - startHoy + 1;
+            return (hourCount - startHoy) + endHoy + 1;
         }
 
         private static int DateToHoy(int month, int day, int hour, bool isLeapYear = false)
@@ -487,7 +503,7 @@ namespace Common.Core
         public List<Rhino.Geometry.Mesh> TreeDetailMeshes { get; set; } = new List<Rhino.Geometry.Mesh>();
         public List<Rhino.Geometry.Mesh> TreeCanopyMeshes { get; set; } = new List<Rhino.Geometry.Mesh>();
         public double LeafAreaDensity { get; set; } = 1.0;
-        public double ExtinctionCoefficient { get; set; } = 0.65;
+        public double ExtinctionCoefficient { get; set; } = 0.5;
         public double TreeCanopyTemperature { get; set; } = double.NaN;
         public List<double> HourlyTreeCanopyTemperatures { get; set; } = null;
 
@@ -561,7 +577,6 @@ namespace Common.Core
         public double? GroundTemperature { get; set; } = null;
         public bool UseRayManModel { get; set; } = false;
         public int SVFSampleCount { get; set; } = 1000;
-        public double SkyEmissivity { get; set; } = -1.0;
         /// <summary>
         /// Linearization coefficient of the SolarCal longwave correction
         /// deltaT_lw = coeff * SUM(F_i * (T_i - T_air)).

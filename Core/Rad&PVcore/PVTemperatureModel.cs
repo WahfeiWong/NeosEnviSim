@@ -160,8 +160,11 @@ namespace SolarPV.Core
             double moduleEfficiency = 0.20,
             double noctRefEfficiency = 0.10)
         {
-            // Use Faiman model when wind speed is available (more accurate)
-            if (windSpeed >= 0 && mountingType != MountingType.NoWindCorrection)
+            // Use Faiman model when a positive wind speed is available (more accurate);
+            // a zero / missing wind speed (EPW missing value, clamped to 0 by the caller)
+            // falls back to the NOCT model instead of an unrealistically calm Faiman case.
+            if (!double.IsNaN(windSpeed) && windSpeed > 0.01
+                && mountingType != MountingType.NoWindCorrection)
             {
                 return CalculateCellTemperatureFaiman(ambientTemp, irradiance, windSpeed, mountingType);
             }

@@ -128,41 +128,44 @@ namespace ThermalComfort.Core
             if (canopyMeshes == null || canopyMeshes.Count == 0)
                 return 0.0;
 
-            double minT = double.MaxValue;
-            double maxT = double.MinValue;
-            bool hasHit = false;
-
             Line rayLine = new Line(rayOrigin, rayOrigin + rayDir * maxRayDistance);
+            double totalPath = 0.0;
 
+            // The path length must be accumulated PER canopy mesh: the global
+            // (maxT - minT) used before counted the air between separate trees as
+            // canopy, and returned zero when the origin started inside a canopy.
             foreach (var mesh in canopyMeshes)
             {
                 if (mesh == null || mesh.Faces.Count == 0) continue;
 
                 // MeshLine returns Point3d[] — all intersection points between the line and mesh
                 Point3d[] intersections = Intersection.MeshLine(mesh, rayLine);
-                if (intersections != null && intersections.Length > 0)
+                if (intersections == null || intersections.Length == 0) continue;
+
+                double minT = double.MaxValue;
+                double maxT = double.MinValue;
+                int hitCount = 0;
+                foreach (Point3d intersection in intersections)
                 {
-                    foreach (Point3d intersection in intersections)
+                    // t = (intersection - rayOrigin) · rayDir (rayDir is unitized)
+                    double t = (intersection - rayOrigin) * rayDir;
+                    if (t > 0.001 && t < maxRayDistance)
                     {
-                        // Calculate parametric distance t from rayOrigin to intersection
-                        // t = (intersection - rayOrigin) · rayDir (rayDir is unitized)
-                        double t = (intersection - rayOrigin) * rayDir;
-                        if (t > 0.001 && t < maxRayDistance)
-                        {
-                            if (t < minT) minT = t;
-                            if (t > maxT) maxT = t;
-                            hasHit = true;
-                        }
+                        if (t < minT) minT = t;
+                        if (t > maxT) maxT = t;
+                        hitCount++;
                     }
                 }
+
+                if (hitCount == 0) continue;
+
+                // An odd hit count means the ray starts inside this canopy: there is
+                // no entry intersection, so the path starts at the origin.
+                double entry = (hitCount % 2 == 1) ? 0.0 : minT;
+                totalPath += Math.Max(0.0, maxT - entry);
             }
 
-            if (!hasHit)
-                return 0.0;
-
-            // Path length = exit point - entry point
-            double pathLength = maxT - minT;
-            return Math.Max(0.0, pathLength);
+            return totalPath;
         }
 
         /// <summary>
@@ -904,11 +907,13 @@ namespace ThermalComfort.Core
                 }
 
                 totalRays++;
+                // No dead zone around the horizon: every ray must be classified so
+                // that SVF + GVF + OVF + TVF + TRVF = 1 exactly.
                 if (classified)
                     continue; // Already counted in obstacle category
-                else if (dir.Z > 0.001)
+                else if (dir.Z >= 0.0)
                     skyRays++;
-                else if (dir.Z < -0.001)
+                else
                     groundRays++;
             }
 
@@ -1031,8 +1036,8 @@ namespace ThermalComfort.Core
 
                 totalRays++;
                 if (isBlocked) obstacleRays++;
-                else if (dir.Z > 0.001) skyRays++;
-                else if (dir.Z < -0.001) groundRays++;
+                else if (dir.Z >= 0.0) skyRays++;
+                else groundRays++;
             }
 
             if (totalRays > 0)

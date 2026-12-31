@@ -7,7 +7,8 @@ using ThermalComfort.Core;
 namespace ThermalComfort
 {
     /// <summary>
-    /// Human Physiology - Human physiological and activity parameter configuration.
+    /// Human Physiology - Human physiological and activity parameter configuration
+    /// for the custom Fiala multi-node EqT (UTCI-like) human thermoregulation simulator.
     /// 
     /// Supports AutoMet: metabolic rate auto-calculated from walk speed per ISO 8996.
     /// Includes consistency check between manually input MetRate and WalkSpeed.
@@ -115,9 +116,10 @@ namespace ThermalComfort
             // --- Read inputs ---
             bool autoMet = true; DA.GetData(0, ref autoMet);
             double metRate = 80.0; DA.GetData(1, ref metRate);
-            double walkSpeed = 0.0; DA.GetData(2, ref walkSpeed);
+            // Fallbacks must match the registered (GH) defaults
+            double walkSpeed = 1.1; DA.GetData(2, ref walkSpeed);
             int posture = 0; DA.GetData(3, ref posture);
-            bool autoClo = true; DA.GetData(4, ref autoClo);
+            bool autoClo = false; DA.GetData(4, ref autoClo);
             double cloValue = 0.5; DA.GetData(5, ref cloValue);
             double bodyWeight = 73.5; DA.GetData(6, ref bodyWeight);
             double bodyHeight = 1.75; DA.GetData(7, ref bodyHeight);

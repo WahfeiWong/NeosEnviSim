@@ -266,9 +266,12 @@ namespace SoilThermophysics
 
                     // Convert LE [W/m2] to ET [mm/h]
                     // Use temperature-corrected latent heat of vaporization for accurate conversion
-                    double lambdaT = (2.501e6 - 2361.0 * rec.DryBulbTemperature);
-                    double et_mmh = model.LastLatentHeat / lambdaT * 3600.0;
-                    etList.Add(et_mmh);
+                    double effectiveAirTemp = airTempOverride > -273.15
+                        ? airTempOverride : rec.DryBulbTemperature;
+                    double lambdaT = (2.501e6 - 2361.0 * effectiveAirTemp);
+                    double et_mmPerHour = model.LastLatentHeat / lambdaT * 3600.0;
+                    double etIntervalMm = et_mmPerHour * timeStepHours;
+                    etList.Add(etIntervalMm);
 
                     // Reference ET (FAO56 grass)
                     double etRef = model.CalculateReferenceET(rec, model.LastNetRadiation, model.LastGroundHeatFlux, windOverride, airTempOverride, rhOverride);

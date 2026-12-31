@@ -486,14 +486,19 @@ namespace SoilThermophysics
                 {
                     var record = epwData.GetHour(hoy);
 
+                    // EPW Hour=1 is the 00:00-01:00 interval; use its midpoint.
+                    DateTime solarTime = new DateTime(record.Year, record.Month, record.Day)
+                        .AddHours(record.Hour - 1)
+                        .AddMinutes(30);
+
                     var spaData = new SPACalculator.SPAData
                     {
-                        Year = record.Year,
-                        Month = record.Month,
-                        Day = record.Day,
-                        Hour = record.Hour - 1,
-                        Minute = 0,
-                        Second = 0,
+                        Year = solarTime.Year,
+                        Month = solarTime.Month,
+                        Day = solarTime.Day,
+                        Hour = solarTime.Hour,
+                        Minute = solarTime.Minute,
+                        Second = solarTime.Second,
                         Timezone = epwData.TimeZone,
                         Longitude = epwData.Longitude,
                         Latitude = epwData.Latitude,
@@ -703,8 +708,9 @@ namespace SoilThermophysics
                             allG[pIdx].Add(models[pIdx].LastGroundHeatFlux);
 
                             double lambdaT = (2.501e6 - 2361.0 * effectiveTair);
-                            double et_mmh = models[pIdx].LastLatentHeat / lambdaT * 3600.0;
-                            allET[pIdx].Add(et_mmh);
+                            double et_mmPerHour = models[pIdx].LastLatentHeat / lambdaT * 3600.0;
+                            double etIntervalMm = et_mmPerHour * timeStepHours;
+                            allET[pIdx].Add(etIntervalMm);
 
                             double etRef = models[pIdx].CalculateReferenceET(record,
                                 models[pIdx].LastNetRadiation, models[pIdx].LastGroundHeatFlux, windOverride, airTempOverride, rhOverride);

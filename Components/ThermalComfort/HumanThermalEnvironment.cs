@@ -46,7 +46,7 @@ namespace ThermalComfort
             pManager.AddNumberParameter("MRT", "MRT",
                 "Mean radiant temperature [deg C]. For outdoor: use SolarCal or RayMan. " +
                 "If not provided, defaults to AirTemp (no radiant asymmetry).",
-                GH_ParamAccess.item, 26.0);
+                GH_ParamAccess.item);
             pManager[1].Optional = true;
 
             // --- Humidity group ---
@@ -112,7 +112,10 @@ namespace ThermalComfort
         {
             // --- Read inputs ---
             double airTemp = 26.0; DA.GetData(0, ref airTemp);
-            double mrt = 26.0; DA.GetData(1, ref mrt);
+            // MRT is optional: when unconnected it defaults to AirTemp.
+            // Must be definitely assigned before being passed by ref.
+            double mrt = airTemp;
+            if (!DA.GetData(1, ref mrt) || double.IsNaN(mrt)) mrt = airTemp;
             double rh = 50.0; DA.GetData(2, ref rh);
             bool autoVP = true; DA.GetData(3, ref autoVP);
             double vp_input = 16.8; DA.GetData(4, ref vp_input);

@@ -6,33 +6,29 @@ using ThermalComfort.Core;
 namespace ThermalComfort
 {
     /// <summary>
-    /// Simulation Base Settings - Exposes internal simulation parameters for advanced control.
-    /// 
-    /// Defines the reference environment (EqT baseline), EqT binary search precision,
-    /// physiology coefficients, and transient simulation control. All parameters have
-    /// sensible defaults aligned with PET/UTCI standards. Connect output to Human
-    /// Thermoregulation Simulator's SimBaseSet input (optional - simulator works
-    /// without it using defaults).
+    /// Simulation Base Settings - Exposes internal simulation parameters for the
+    /// UTCI-Fiala multi-node thermoregulation simulator.
+    ///
+    /// Defines the reference environment (EqT baseline per Bröde et al. 2012:
+    /// M = 135 W/m2 walking subject, v = 0.5 m/s at 10 m, RH = 50% capped at
+    /// 20 hPa, adaptive clothing per Havenith et al. 2012), physiology
+    /// coefficients, and transient control (exposure duration default 120 min
+    /// with 30/120 min response sampling). Connect output to the Human
+    /// Thermoregulation Simulator's SimBaseSet input (optional - the simulator
+    /// works without it using the same defaults).
     ///
     /// Input parameter groups (from top to bottom):
-    ///   0-3:  Reference environment (EqT baseline definition)
-    ///   4:    EqT search (binary search precision)
-    ///   5-7:  Physiology coefficients
-    ///   8-10: Transient control (duration, time step, relaxation factor)
-    ///
-    /// Reference standards:
-    /// - PET: Hoppe (1999). Int J Biometeorol, 43, 71-75.
-    /// - UTCI: Broede et al. (2012). Int J Biometeorol, 56, 475-482.
-    /// - PMV: Fanger (1970). Thermal Comfort Analysis and Applications in Environmental Engineering.
+    ///   0-2:  Reference environment (EqT baseline definition)
+    ///   3-4:  Physiology coefficients
+    ///   5-7:  Transient control (duration, time step, relaxation factor)
     /// </summary>
     public class SimulationBaseSettings : GH_Component
     {
         public SimulationBaseSettings()
             : base("Human Thermoregulation Base Settings", "SimBase",
-                  "Configure internal simulation parameters: reference environment, " +
-                  "EqT search precision, physiology coefficients, and transient " +
-                  "simulation control (duration, time step, relaxation). Optional - " +
-                  "simulator uses PET defaults if not connected.",
+                  "Configure parameters for the UTCI-Fiala multi-node simulation: " +
+                  "reference environment (defaults to UTCI-like M=135, v=0.5, RH=50%), " +
+                  "physiology coefficients, and transient control (exposure duration).",
                   "Neos", "Thermophysics")
         { }
 
@@ -44,147 +40,104 @@ namespace ThermalComfort
         protected override void RegisterInputParams(GH_Component.GH_InputParamManager pManager)
         {
             // =====================================================================
-            // Group 1: Reference Environment (defines EqT baseline) — indices 0-3
+            // Group 1: Reference Environment (defines EqT baseline) — indices 0-2
             // =====================================================================
 
             pManager.AddNumberParameter("RefMetRate", "Mref",
-                "Reference metabolic rate [W/m2]. The activity level at which EqT is defined. " +
-                "UTCI: 135 (walking 4 km/h). PET: 80 (standing). PMV: 70 (seated office). " +
-                "Lower values make EqT more sensitive to cold; higher values to heat.",
+                "Reference metabolic rate [W/m2] for the EqT baseline (Bröde et al. 2012: " +
+                "walking subject). Default: 135.",
                 GH_ParamAccess.item, 135.0);
             pManager[0].Optional = true;
 
             pManager.AddNumberParameter("RefWindSpeed", "Vref",
-                "Reference wind speed [m/s]. Still air = more stringent comfort. " +
-                "UTCI: 0.5 m/s (10m height). PET: 0.1 m/s (still air). PMV: ~0.1 m/s. " +
-                "Range: 0.05-0.5 m/s.",
+                "Reference wind speed at 10 m height [m/s] for the EqT baseline. Default: 0.5.",
                 GH_ParamAccess.item, 0.5);
             pManager[1].Optional = true;
 
             pManager.AddNumberParameter("RefRH", "RHref",
-                "Reference relative humidity [%]. All major standards (PET/UTCI/PMV) use 50%. " +
-                "Range: 10-90%.",
+                "Reference relative humidity [%] for the EqT baseline " +
+                "(vapour pressure capped at 20 hPa above 29 degC). Default: 50.",
                 GH_ParamAccess.item, 50.0);
             pManager[2].Optional = true;
 
-            pManager.AddNumberParameter("RefIcl", "Iclref",
-                "Reference clothing insulation [clo]. PET: 0.5 clo (light summer). " +
-                "UTCI: adaptive by temp. Range: 0.3-1.0 clo.",
-                GH_ParamAccess.item, 0.5);
-            pManager[3].Optional = true;
-
             // =====================================================================
-            // Group 2: EqT Search — index 4
+            // Group 2: Physiology Coefficients — indices 3-4
             // =====================================================================
-
-            pManager.AddIntegerParameter("EqTSearchIter", "EqTN",
-                "Binary search iterations for equivalent temperature. Default 20. " +
-                "Each iteration halves the search interval. 20 iterations ~ 0.05 C precision. " +
-                "10 = 0.1 C, 30 = 0.0001 C (overkill).",
-                GH_ParamAccess.item, 20);
-            pManager[4].Optional = true;
-
-            // =====================================================================
-            // Group 3: Physiology Coefficients — indices 5-7
-            // =====================================================================
-
-            pManager.AddNumberParameter("InsensibleDiff", "wDiff",
-                "Baseline skin wetness from insensible perspiration (transepidermal water loss). " +
-                "Fraction of maximum evaporation capacity even without active sweating. " +
-                "Gagge et al. (1971): 0.06. Range: 0.02-0.10.",
-                GH_ParamAccess.item, 0.06);
-            pManager[5].Optional = true;
 
             pManager.AddNumberParameter("AgeAttenuation", "AgeAtt",
                 "Thermoregulatory response attenuation factor for seniors (>65 years). " +
-                "Multiplies vasoconstriction, vasodilation, and sweating responses. " +
+                "Multiplies shivering and sweating responses. " +
                 "Fiala (2012): 0.75 (25% reduction). Range: 0.5-1.0 (1.0 = no attenuation).",
                 GH_ParamAccess.item, 0.75);
-            pManager[6].Optional = true;
+            pManager[3].Optional = true;
 
             pManager.AddNumberParameter("SexMetFactor", "SexMet",
                 "Female basal metabolic rate as fraction of male. ISO 8996 Annex B: 0.90. " +
                 "Applied to all tissue layers' basal metabolism. Range: 0.85-0.95.",
                 GH_ParamAccess.item, 0.90);
-            pManager[7].Optional = true;
+            pManager[4].Optional = true;
 
             // =====================================================================
-            // Group 4: Transient Control — indices 8-10
+            // Group 3: Transient Control — indices 5-7
             // =====================================================================
 
             pManager.AddNumberParameter("TransientDuration", "Tdur",
-                "Duration of the transient simulation [seconds]. Default 1800 s (30 min). " +
-                "The physiological state at the end of this duration is used as the " +
-                "anchor for equivalent temperature. Longer durations allow more thermal " +
-                "strain to accumulate, improving sensitivity in moderate environments. " +
-                "Shorter durations reduce computational cost. Range: 60-14400 s.",
-                GH_ParamAccess.item, 1800.0);
-            pManager[8].Optional = true;
+                "Duration of the transient exposure simulation [seconds]. " +
+                "Default 7200 s (120 min, UTCI standard). The physiological response is " +
+                "sampled at 25% and 100% of this duration (120 min -> 30/120 min sampling " +
+                "per Bröde et al. 2012), so the equivalent temperature depends on the " +
+                "exposure time. Range: 300-14400 s.",
+                GH_ParamAccess.item, 7200.0);
+            pManager[5].Optional = true;
 
             pManager.AddNumberParameter("TransientTimeStep", "Tdt",
                 "Time step for the transient simulation [seconds]. Default 60 s. " +
-                "The implicit Euler method ensures unconditional stability at any step size. " +
-                "Larger steps (120-300 s) reduce computational cost at the expense of " +
-                "temporal accuracy in the active system response. Smaller steps (10-30 s) " +
-                "resolve rapid physiological changes but increase cost proportionally. " +
+                "Verify convergence against 30 s and 15 s under extreme heat/humidity. " +
                 "Range: 5-600 s.",
                 GH_ParamAccess.item, 60.0);
-            pManager[9].Optional = true;
+            pManager[6].Optional = true;
 
             pManager.AddNumberParameter("BlpRelax", "Alpha",
-                "Blood pool relaxation factor for the transient solver. Default 0.85. " +
-                "Controls the damping of blood pool temperature updates between time steps. " +
-                "Lower values (0.5-0.7) improve stability at the cost of slower response. " +
-                "Higher values (0.9-1.0) give faster response but may cause oscillations. " +
-                "Range: 0.3-1.0.",
+                "Blood pool relaxation factor [0.1-1.0]. Default 0.85. Passed to the Fiala solver.",
                 GH_ParamAccess.item, 0.85);
-            pManager[10].Optional = true;
+            pManager[7].Optional = true;
         }
 
         protected override void RegisterOutputParams(GH_Component.GH_OutputParamManager pManager)
         {
             pManager.AddGenericParameter("SimBaseSet", "SBS",
-                "Simulation base settings. Connect to Human Thermoregulation Simulator " +
-                "SimBaseSet input (optional - simulator uses defaults if not connected). " +
-                "Contains reference environment, EqT search precision, physiology " +
-                "coefficients, and transient simulation parameters.",
+                "Simulation base settings for custom Fiala multi-node EqT (UTCI-like) simulator. " +
+                "Connect to Human Thermoregulation Simulator SimBaseSet input (optional).",
                 GH_ParamAccess.item);
         }
 
         protected override void SolveInstance(IGH_DataAccess DA)
         {
             // --- Read inputs (all have defaults) ---
-            // Group 1: Reference environment (0-3)
+            // Group 1: Reference environment (0-2)
             double refMetRate = 135.0;     DA.GetData(0, ref refMetRate);
             double refWindSpeed = 0.5;     DA.GetData(1, ref refWindSpeed);
             double refRH = 50.0;           DA.GetData(2, ref refRH);
-            double refIcl = 0.5;           DA.GetData(3, ref refIcl);
 
-            // Group 2: EqT search (4)
-            int eqTSearchIter = 20;        DA.GetData(4, ref eqTSearchIter);
+            // Group 2: Physiology coefficients (3-4)
+            double ageAttenuation = 0.75;  DA.GetData(3, ref ageAttenuation);
+            double sexMetFactor = 0.90;    DA.GetData(4, ref sexMetFactor);
 
-            // Group 3: Physiology coefficients (5-7)
-            double insensibleDiff = 0.06;  DA.GetData(5, ref insensibleDiff);
-            double ageAttenuation = 0.75;  DA.GetData(6, ref ageAttenuation);
-            double sexMetFactor = 0.90;    DA.GetData(7, ref sexMetFactor);
-
-            // Group 4: Transient control (8-10)
-            double transientDuration = 1800.0;  DA.GetData(8, ref transientDuration);
-            double transientTimeStep = 60.0;    DA.GetData(9, ref transientTimeStep);
-            double blpRelax = 0.85;             DA.GetData(10, ref blpRelax);
+            // Group 3: Transient control (5-7)
+            double transientDuration = 7200.0;  DA.GetData(5, ref transientDuration);
+            double transientTimeStep = 60.0;    DA.GetData(6, ref transientTimeStep);
+            double blpRelax = 0.85;             DA.GetData(7, ref blpRelax);
 
             // --- Validation with warnings ---
 
             // Group 1: Reference environment
             if (refMetRate < 40 || refMetRate > 500)
                 AddRuntimeMessage(GH_RuntimeMessageLevel.Warning,
-                    $"RefMetRate {refMetRate:F0} outside typical range (40-500 W/m2). " +
-                    "Standard values: UTCI=135, PET=80, PMV=70.");
+                    $"RefMetRate {refMetRate:F0} outside typical range (40-500 W/m2). UTCI-like default: 135.");
 
             if (refWindSpeed < 0.01 || refWindSpeed > 5.0)
                 AddRuntimeMessage(GH_RuntimeMessageLevel.Warning,
-                    $"RefWindSpeed {refWindSpeed:F1} outside typical range (0.01-5 m/s). " +
-                    "Standard values: PET=0.1, UTCI=0.5.");
+                    $"RefWindSpeed {refWindSpeed:F1} outside typical range (0.01-5 m/s). UTCI-like default: 0.5.");
 
             if (refRH < 1 || refRH > 100)
             {
@@ -193,27 +146,7 @@ namespace ThermalComfort
                 refRH = Math.Max(1, Math.Min(100, refRH));
             }
 
-            if (refIcl < 0.1 || refIcl > 2.0)
-                AddRuntimeMessage(GH_RuntimeMessageLevel.Warning,
-                    $"RefIcl {refIcl:F1} outside typical range (0.1-2.0 clo). " +
-                    "Standard: PET=0.5 clo.");
-
-            // Group 2: EqT search
-            if (eqTSearchIter < 5 || eqTSearchIter > 50)
-            {
-                AddRuntimeMessage(GH_RuntimeMessageLevel.Warning,
-                    "EqTSearchIter clamped to 5-50 range.");
-                eqTSearchIter = Math.Max(5, Math.Min(50, eqTSearchIter));
-            }
-
-            // Group 3: Physiology coefficients
-            if (insensibleDiff < 0 || insensibleDiff > 0.5)
-            {
-                AddRuntimeMessage(GH_RuntimeMessageLevel.Warning,
-                    "InsensibleDiff clamped to 0-0.5 range.");
-                insensibleDiff = Math.Max(0, Math.Min(0.5, insensibleDiff));
-            }
-
+            // Group 2: Physiology coefficients
             if (ageAttenuation < 0 || ageAttenuation > 1.0)
             {
                 AddRuntimeMessage(GH_RuntimeMessageLevel.Warning,
@@ -228,12 +161,12 @@ namespace ThermalComfort
                 sexMetFactor = Math.Max(0.5, Math.Min(1.0, sexMetFactor));
             }
 
-            // Group 4: Transient control
-            if (transientDuration < 60 || transientDuration > 14400)
+            // Group 3: Transient control
+            if (transientDuration < 300 || transientDuration > 14400)
             {
                 AddRuntimeMessage(GH_RuntimeMessageLevel.Warning,
-                    "TransientDuration clamped to 60-14400 s range.");
-                transientDuration = Math.Max(60, Math.Min(14400, transientDuration));
+                    "TransientDuration clamped to 300-14400 s range.");
+                transientDuration = Math.Max(300, Math.Min(14400, transientDuration));
             }
 
             if (transientTimeStep < 5 || transientTimeStep > 600)
@@ -257,17 +190,12 @@ namespace ThermalComfort
                 RefMetRate = refMetRate,
                 RefWindSpeed = refWindSpeed,
                 RefRH = refRH,
-                RefIcl = refIcl,
 
-                // Group 2: EqT search
-                EqTSearchIter = eqTSearchIter,
-
-                // Group 3: Physiology coefficients
-                InsensibleDiff = insensibleDiff,
+                // Group 2: Physiology coefficients
                 AgeAttenuation = ageAttenuation,
                 SexMetFactor = sexMetFactor,
 
-                // Group 4: Transient control
+                // Group 3: Transient control
                 TransientDurationMinutes = transientDuration / 60.0, // Convert s → min
                 TransientTimeStep = transientTimeStep,
                 BlpRelax = blpRelax

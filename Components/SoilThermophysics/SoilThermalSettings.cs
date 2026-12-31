@@ -149,9 +149,6 @@ namespace SoilThermophysics
             var config = new SoilThermalConfig
             {
                 SoilType = sType,
-                VolumetricHeatCapacity = rhoCp,
-                SurfaceAlbedo = alb,
-                SurfaceEmissivity = emiss,
                 LatentHeatMethod = lhMethod,
                 MaxLatentHeatFlux = leMax,
                 SubStepsPerHour = subSteps
@@ -160,7 +157,13 @@ namespace SoilThermophysics
                 // they do not participate in the current Force-Restore calculation.
             };
 
+            // Preset first (conductivity/diffusivity of the selected soil type), then the
+            // explicit user inputs, so that the albedo/emissivity/heat-capacity ports
+            // always take effect instead of being silently overwritten by the preset.
             config.ApplyPreset();
+            config.VolumetricHeatCapacity = rhoCp;
+            config.SurfaceAlbedo = alb;
+            config.SurfaceEmissivity = emiss;
 
             // ---- Parse air temperature input (port 7) ----
             AirTemperatureConfig airTempConfig = ParseAirTemperatureInput(DA, 7);
