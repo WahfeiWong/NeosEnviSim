@@ -74,7 +74,7 @@ $$\mathbf{f}_i^{\text{obs}} = \sum_j A_j \exp\!\left(-\frac{d_{ij}^{\text{eff}}}
 
 $$d_{ij}^{\text{eff}} = \max\!\left(d_{ij} - r_i,\; 0.001\right)$$
 
-其中 $d_{ij}$ 为代理中心到障碍物曲线最近点的距离，$r_i$ 为身体半径，$\mathbf{n}_{ij}$ 为由最近点指向代理中心的单位向量。当代理与障碍物重叠（$d_{ij} \leq r_i$）时有效距离取 0.001 m，斥力达到 $A_j e^{-0.001/B_j} \approx A_j$ 的量级，阻止进一步侵入。障碍物曲线需为逆时针绘制的闭合多段线，以保证法向与内部定义一致。
+其中 $d_{ij}$ 为代理中心到障碍物曲线最近点的距离， $r_i$ 为身体半径， $\mathbf{n}_{ij}$ 为由最近点指向代理中心的单位向量。当代理与障碍物重叠（ $d_{ij} \leq r_i$）时有效距离取 0.001 m，斥力达到 $A_j e^{-0.001/B_j} \approx A_j$ 的量级，阻止进一步侵入。障碍物曲线需为逆时针绘制的闭合多段线，以保证法向与内部定义一致。
 
 | 参数 | 符号 | 单位 | 默认值 | 说明 |
 |:---|:---:|:---:|:---:|:---|
@@ -86,21 +86,21 @@ $$d_{ij}^{\text{eff}} = \max\!\left(d_{ij} - r_i,\; 0.001\right)$$
 
 代理之间的相互作用采用分段指数形式，按身体重叠与距离分为三档，检测范围为 $10\,\tilde{d}_{ij}$（其中 $\tilde{d}_{ij} = r_i + r_j$ 为两代理半径之和），超出该范围的弱排斥可忽略：
 
-**① 身体重叠（$d_{ij} < \tilde{d}_{ij}$，$d_{\text{eff}} < 0$）** — 弹性压缩式强排斥：
+**① 身体重叠（ $d_{ij} < \tilde{d}_{ij}$， $d_{\text{eff}} < 0$）** — 弹性压缩式强排斥：
 
 $$\mathbf{f}_{ij}^{\text{strong}} = \frac{A_i + A_j}{2}\exp\!\left(\frac{-d_{\text{eff}}}{l_o}\right)\mathbf{n}_{ij}, \qquad l_o = 0.1\ \text{m}$$
 
 其中 $d_{\text{eff}} = d_{ij} - \tilde{d}_{ij}$，重叠量 $-d_{\text{eff}} = \tilde{d}_{ij} - d_{ij}$。特征长度 $l_o = 0.1$ m 表征身体弹性压缩时的短程恢复尺度。
 
-**② 近距离（$\tilde{d}_{ij} \leq d_{ij} < 2\tilde{d}_{ij}$）** — 中等排斥：
+**② 近距离（ $\tilde{d}_{ij} \leq d_{ij} < 2\tilde{d}_{ij}$）** — 中等排斥：
 
 $$\mathbf{f}_{ij}^{\text{med}} = \frac{A_i + A_j}{2}\exp\!\left(-\frac{d_{ij}}{\tilde{d}_{ij}}\right)\mathbf{n}_{ij}$$
 
-**③ 社交距离（$2\tilde{d}_{ij} \leq d_{ij} < 10\tilde{d}_{ij}$）** — 弱排斥：
+**③ 社交距离（ $2\tilde{d}_{ij} \leq d_{ij} < 10\tilde{d}_{ij}$）** — 弱排斥：
 
 $$\mathbf{f}_{ij}^{\text{weak}} = A_i \exp\!\left(-\frac{d_{ij}}{2\tilde{d}_{ij}}\right)\mathbf{n}_{ij}$$
 
-方向 $\mathbf{n}_{ij}$ 由代理 $j$ 指向代理 $i$。三档函数在分界处连续但导数不连续（$d_{ij}=\tilde{d}_{ij}$ 时第②档与第③档分别给出 $\frac{A_i+A_j}{2}e^{-1}$ 与 $A_i e^{-0.5}$），属分段经验构造。
+方向 $\mathbf{n}_{ij}$ 由代理 $j$ 指向代理 $i$。三档函数在分界处连续但导数不连续（ $d_{ij}=\tilde{d}_{ij}$ 时第②档与第③档分别给出 $\frac{A_i+A_j}{2}e^{-1}$ 与 $A_i e^{-0.5}$），属分段经验构造。
 
 | 参数 | 符号 | 单位 | 默认值 | 说明 |
 |:---|:---:|:---:|:---:|:---|
@@ -125,7 +125,7 @@ $$\left\|\mathbf{v}_i(t+\Delta t)\right\| = \min\!\left(\left\|\mathbf{v}_i(t+\D
 
 ### 2.6 时间离散与步进
 
-仿真以离散时间步推进，每个时间步对应实际时间 $\Delta t$（Time Per Step），每次解算执行固定数量的时间步（Steps Per Iteration）。在所有外力均在同一时刻评估（显式格式）的前提下，步长应满足稳定条件：$\Delta t$ 远小于 $\tau_i$ 与阻尼时间 $m_i/\mu$ 的最小值。默认 $\Delta t = 0.1$ s、$\tau_i = 0.5$ s，满足 $\Delta t < \tau_i$。
+仿真以离散时间步推进，每个时间步对应实际时间 $\Delta t$（Time Per Step），每次解算执行固定数量的时间步（Steps Per Iteration）。在所有外力均在同一时刻评估（显式格式）的前提下，步长应满足稳定条件： $\Delta t$ 远小于 $\tau_i$ 与阻尼时间 $m_i/\mu$ 的最小值。默认 $\Delta t = 0.1$ s、 $\tau_i = 0.5$ s，满足 $\Delta t < \tau_i$。
 
 ---
 
@@ -245,7 +245,7 @@ $$\text{mode}_i = \begin{cases} \text{Exploring}, & \xi_i < W_R \\ \text{PathFol
 
 | 参数 | 符号 | 单位 | 默认值 | 说明 |
 |:---|:---:|:---:|:---:|:---|
-| 漫游比例 | $W_R$ | — | 0.0 | $W_R=0$ 全为路径跟随；$W_R=1$ 全为探索 |
+| 漫游比例 | $W_R$ | — | 0.0 | $W_R=0$ 全为路径跟随； $W_R=1$ 全为探索 |
 
 探索型代理与路径跟随型代理共用同一社会力场，彼此产生排斥作用，因此混合模式可用来研究“有目的行人流”与“漫游行人”之间的相互干扰。
 
@@ -290,9 +290,9 @@ $$P(T = k) = (1 - p_{\text{leave}})^{k} p_{\text{leave}}, \quad k = 0, \dots, T_
 
 ## 7 代理生成与调度
 
-每个生成点定义一个“模板代理”，仿真过程中按生成间隔 $\Delta t_{\text{spawn}}$（steps）周期性在该点生成新代理：
+每个生成点定义一个“模板代理”，仿真过程中按生成间隔 $\Delta t_{\text{spawn}}$（steps）周期性在该点生成新代理，即每 $\Delta t_{\text{spawn}}$ 步生成一个代理：
 
-$$\Delta t_{\text{spawn}} : \quad \text{每 } \Delta t_{\text{spawn}} \text{ 步生成一个代理}, \quad t_{\text{spawn}}^{(0)} = \mathrm{rand}(0, \Delta t_{\text{spawn}})$$
+$$t_{\text{spawn}}^{(0)} = \mathrm{rand}(0, \Delta t_{\text{spawn}})$$
 
 首个代理的生成时刻在 $[0, \Delta t_{\text{spawn}}]$ 内均匀随机化，避免多个生成点同时释放代理造成不真实的同步涌入。仿真中同时存在的代理数受 $N_{\max}$ 约束。新生成代理继承模板的全部物理与感知参数，初始速度为零向量、初始运动方向为零向量，并绑定所属生成点的预计算路径。
 
@@ -321,7 +321,7 @@ $$N_{\text{remain}}(t) \leq N_{\text{target}} = \left\lceil N_{\text{initial}}\,
 
 $$t_{\text{evac}} = n_{\text{step}} \cdot \Delta t$$
 
-其中 $n_{\text{step}}$ 为判定时刻的累计时间步数，$\eta_{\text{evac}}$ 为疏散完成率（默认 0.95）。区域内外判定使用 0.1 的几何容差。疏散时间可用于比较不同空间布局、出口宽度或障碍物布置下的疏散效率。
+其中 $n_{\text{step}}$ 为判定时刻的累计时间步数， $\eta_{\text{evac}}$ 为疏散完成率（默认 0.95）。区域内外判定使用 0.1 的几何容差。疏散时间可用于比较不同空间布局、出口宽度或障碍物布置下的疏散效率。
 
 | 参数 | 符号 | 单位 | 默认值 | 说明 |
 |:---|:---:|:---:|:---:|:---|

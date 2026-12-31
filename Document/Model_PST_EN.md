@@ -223,7 +223,7 @@ where $e_{sR}=\exp(0.058\,T_{sR}+2.003)$ and $w_R$ follows the piecewise formula
 
 The model assumes that the deviation of the subjectively felt temperature from its reference equals the equivalent black-body temperature difference obtained by transforming $|S|^{0.75}$ through the Stefan–Boltzmann law. Define the temperature correction:
 
-$$\Delta\Theta(X) = \left[\frac{|X|^{0.75}}{\varepsilon_h\,\sigma} + 273^4\right]^{0.25} - 273\ \text{[°C]}$$
+$$\Delta\Theta(X) = \left[\frac{|X|^{0.75}}{\varepsilon_h\,\sigma} + 273^4\right]^{0.25} - 273\ [^{\circ}\mathrm{C}]$$
 
 **STI (Step 1)** takes MRT as its reference temperature, with the cold/hot end decided by the sign of the storage:
 
@@ -239,7 +239,7 @@ When $S=0$ (or $S_R=0$), $\Delta\Theta=0$ and PST degenerates to iMRT, i.e., und
 
 The mean radiant temperature of the clothing microclimate is derived from the radiative balance of the clothing cavity:
 
-$$\text{iMRT} = \left[\frac{R + L + L_s}{\varepsilon_h\,\sigma}\right]^{0.25} - 273\ \text{[°C]}$$
+$$\text{iMRT} = \left[\frac{R + L + L_s}{\varepsilon_h\,\sigma}\right]^{0.25} - 273\ [^{\circ}\mathrm{C}]$$
 
 with $L$ and $L_s$ taken from Step 1. The expression expands equivalently to:
 

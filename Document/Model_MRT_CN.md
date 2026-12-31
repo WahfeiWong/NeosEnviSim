@@ -24,8 +24,8 @@
 
 | 分量 | 符号 | 含义 |
 |:---:|:---:|:---|
-| 天空视角因子 | $F_{\mathrm{sky}}$ (SVF) | 可见天空方向（未被任何障碍物阻挡，$z>0$） |
-| 地面视角因子 | $F_{\mathrm{grd}}$ (GVF) | 可见地面方向（$z<0$） |
+| 天空视角因子 | $F_{\mathrm{sky}}$ (SVF) | 可见天空方向（未被任何障碍物阻挡， $z>0$） |
+| 地面视角因子 | $F_{\mathrm{grd}}$ (GVF) | 可见地面方向（ $z<0$） |
 | 不透光障碍物视角因子 | $F_{\mathrm{opq}}$ (OVF) | 被不透光物体（建筑等）遮挡的方向 |
 | 树木视角因子 | $F_{\mathrm{tree}}$ (TVF) | 被树木细节网格遮挡的方向 |
 | 半透明视角因子 | $F_{\mathrm{trans}}$ (TRVF) | 被半透明遮阳构件遮挡的方向 |
@@ -38,7 +38,7 @@ $$F_{\mathrm{sky}} + F_{\mathrm{grd}} + F_{\mathrm{opq}} + F_{\mathrm{tree}} + F
 
 ### 2.2 方向采样与归类
 
-- **采样**：球面经向等面积均匀采样（`GenerateSphereDirections`），每方向执行射线求交；地平线方向按 $z \geq 0$ 归入天空、$z<0$ 归入地面，**无地平线死区**，保证五分量严格加和为 1。
+- **采样**：球面经向等面积均匀采样（`GenerateSphereDirections`），每方向执行射线求交；地平线方向按 $z \geq 0$ 归入天空、 $z<0$ 归入地面，**无地平线死区**，保证五分量严格加和为 1。
 - **归类优先级**：不透光 > 树木细节 > 半透明。同一方向被多类障碍物命中时归入最高优先级类别；DNI 透射率则按各类透射率连乘（见 §3.2）。
 - **树冠路径长度**：对每棵树冠网格独立求交，按射线在该树冠内的出/入交点距离累加得到穿冠路径 $l$；射线起点位于冠内时从原点起算，避免多树间空气被误计入。
 
@@ -48,9 +48,9 @@ $$F_{\mathrm{sky}} + F_{\mathrm{grd}} + F_{\mathrm{opq}} + F_{\mathrm{tree}} + F
 
 人体接收的短波辐照由直射、漫射与地面反射组成（RayMan 与 SolarCal 共用同一分解）：
 
-$$E_{\mathrm{sw}} = \underbrace{f_{\mathrm{DNI}} \cdot f_p(\gamma) \cdot I_{\mathrm{DN}}}_{\text{直射}} + \underbrace{I_{\mathrm{DH}}\left( F_{\mathrm{sky}} + F_{\mathrm{tree}} \tau_t + F_{\mathrm{trans}} \tau \right)}_{\text{漫射}} + \underbrace{F_{\mathrm{grd}} \rho_g I_{\mathrm{GH}}}_{\text{地面反射}}$$
+$$E_{\mathrm{sw}} = \underbrace{f_{\mathrm{DNI}} \cdot f_p(\gamma) \cdot I_{\mathrm{DN}}}_{\text{direct}} + \underbrace{I_{\mathrm{DH}}\left( F_{\mathrm{sky}} + F_{\mathrm{tree}} \tau_t + F_{\mathrm{trans}} \tau \right)}_{\text{diffuse}} + \underbrace{F_{\mathrm{grd}} \rho_g I_{\mathrm{GH}}}_{\text{ground reflection}}$$
 
-其中 $\tau_t = \exp(-k_c \cdot \mathrm{LAD} \cdot l)$ 为树冠 Beer–Lambert 透射率，$k_c$ 为消光系数（默认 0.5），$\mathrm{LAD}$ 为叶面积密度 [m²/m³]，$l$ 为特征穿冠厚度 [m]；$\tau$ 为半透明材料透射率。不透光方向对漫射无贡献。
+其中 $\tau_t = \exp(-k_c \cdot \mathrm{LAD} \cdot l)$ 为树冠 Beer–Lambert 透射率， $k_c$ 为消光系数（默认 0.5）， $\mathrm{LAD}$ 为叶面积密度 [m²/m³]， $l$ 为特征穿冠厚度 [m]； $\tau$ 为半透明材料透射率。不透光方向对漫射无贡献。
 
 **太阳投影系数**（站立人体，太阳高度角 $\gamma$）：
 
@@ -60,7 +60,7 @@ $$f_p(\gamma) = 0.308 \cos\gamma \left( 0.998 - \frac{\gamma^2}{50000} \right), 
 
 直接法向辐照经射线逐类透射：
 
-$$f_{\mathrm{DNI}} = \prod_{\text{命中 } i} \tau_i, \quad \tau_i = \begin{cases} 0 & \text{不透光（含 PV 阵列）} \\ \exp(-k_c \cdot \mathrm{LAD} \cdot l_i) & \text{树冠} \\ \tau & \text{半透明} \end{cases}$$
+$$f_{\mathrm{DNI}} = \prod_{\text{hit } i} \tau_i, \quad \tau_i = \begin{cases} 0 & \text{opaque (incl. PV array)} \\ \exp(-k_c \cdot \mathrm{LAD} \cdot l_i) & \text{tree canopy} \\ \tau & \text{translucent} \end{cases}$$
 
 多障碍物串行命中时透射率连乘；无 ObsSet 输入时 $f_{\mathrm{DNI}}=1$。
 
@@ -70,9 +70,9 @@ $$f_{\mathrm{DNI}} = \prod_{\text{命中 } i} \tau_i, \quad \tau_i = \begin{case
 
 $$\Delta T_{\mathrm{sw}} = \frac{E_{\mathrm{sw}} \cdot (\alpha/\varepsilon)}{f \cdot h_r}$$
 
-其中 $\alpha$ 为人体短波吸收率（默认 0.7），$\varepsilon$ 为人体长波发射率（默认 0.95），$h_r$ 为辐射换热系数 [W/(m²·K)]，$f$ 为姿态效率因子（站立 0.725 / 坐姿 0.696）。
+其中 $\alpha$ 为人体短波吸收率（默认 0.7）， $\varepsilon$ 为人体长波发射率（默认 0.95）， $h_r$ 为辐射换热系数 [W/(m²·K)]， $f$ 为姿态效率因子（站立 0.725 / 坐姿 0.696）。
 
-长波增量按五类表面线性叠加（$T^4$ 在 $T_a$ 处一阶展开，线性化系数 $c_{\mathrm{lw}}=1$）：
+长波增量按五类表面线性叠加（ $T^4$ 在 $T_a$ 处一阶展开，线性化系数 $c_{\mathrm{lw}}=1$）：
 
 $$\Delta T_{\mathrm{lw}} = c_{\mathrm{lw}} \sum_{i} F_i \left( T_i - T_a \right), \quad i \in \{\mathrm{sky}, \mathrm{grd}, \mathrm{opq}, \mathrm{tree}, \mathrm{trans}\}$$
 
@@ -89,7 +89,7 @@ $$T_{\mathrm{MRT}}^4 = \sum_i F_i T_{\mathrm{eff},i}^4 + \frac{\alpha}{\varepsil
 其中各分量的**等效黑体温度** $T_{\mathrm{eff},i}$：
 
 - 天空：由实测下行长波辐照 $I_{\mathrm{IR}}$ 反演 $T_{\mathrm{sky}} = (I_{\mathrm{IR}}/\sigma)^{0.25}$（EPW 水平红外为实测值，发射率效应已含于测量中，**不再除以天空发射率**），钳位于 [200, 340] K；缺测时按晴空估计 $T_a - 15$ K 回退。
-- 表面类（地面/不透光/树冠/半透明）：$\varepsilon \sigma T^4 = \sigma T_{\mathrm{eff}}^4 \Rightarrow T_{\mathrm{eff}} = \varepsilon^{1/4} (T + 273.15)$。
+- 表面类（地面/不透光/树冠/半透明）： $\varepsilon \sigma T^4 = \sigma T_{\mathrm{eff}}^4 \Rightarrow T_{\mathrm{eff}} = \varepsilon^{1/4} (T + 273.15)$。
 
 为输出物理意义明确的分量诊断，线性化分量 $dT_i = F_i (T_{\mathrm{eff},i} - T_a)$ 再按系数 $s$ 归一化，使其合计严格等于仅长波精确解：
 
@@ -105,9 +105,9 @@ $$T_{\mathrm{MRT}}^4 = (T_g + 273.15)^4 + \frac{h_{\mathrm{cg}}}{\varepsilon_g \
 
 对流换热系数 $h_{\mathrm{cg}}$ [W/(m²·K)] 按风速阈值 $v_{\mathrm{th}}$（默认 0.3 m/s）分 regimes：
 
-$$h_{\mathrm{cg}} = \begin{cases} 1.4 \left( \dfrac{|T_g - T_a|}{D} \right)^{0.25} & v < v_{\mathrm{th}} \quad \text{（自然对流，B.3）} \\[8pt] 6.3 \dfrac{v^{0.6}}{D^{0.4}} & v \geq v_{\mathrm{th}} \quad \text{（强制对流，B.4）} \end{cases}$$
+$$h_{\mathrm{cg}} = \begin{cases} 1.4 \left( \dfrac{|T_g - T_a|}{D} \right)^{0.25} & v < v_{\mathrm{th}} \quad \text{(natural convection, B.3)} \\[8pt] 6.3 \dfrac{v^{0.6}}{D^{0.4}} & v \geq v_{\mathrm{th}} \quad \text{(forced convection, B.4)} \end{cases}$$
 
-$D$ 为球体直径（标准 0.15 m），$\varepsilon_g$ 为球面发射率（标准 0.95）。当 $T_{\mathrm{MRT}}^4 \leq 0$（物理上不可能）时判定输入超出经验式适用范围并报错。
+$D$ 为球体直径（标准 0.15 m）， $\varepsilon_g$ 为球面发射率（标准 0.95）。当 $T_{\mathrm{MRT}}^4 \leq 0$（物理上不可能）时判定输入超出经验式适用范围并报错。
 
 ## 7. 参数说明
 
@@ -118,7 +118,7 @@ $D$ 为球体直径（标准 0.15 m），$\varepsilon_g$ 为球面发射率（�
 | $h_r$ | 辐射换热系数 | W/(m²·K) | 默认 5.1（ASHRAE 55） |
 | $f$ | 姿态效率因子 | — | 0.725（站立）/ 0.696（坐姿） |
 | $\rho_g$ | 地面短波反射率 | — | 默认 0.2，可配置 |
-| $c_{\mathrm{lw}}$ | 长波线性化系数 | — | 1.0（$T^4$ 一阶展开精确值） |
+| $c_{\mathrm{lw}}$ | 长波线性化系数 | — | 1.0（ $T^4$ 一阶展开精确值） |
 | $k_c$ | 树冠消光系数 | — | 0.5（Beer–Lambert，统一口径） |
 | LAD | 叶面积密度 | m²/m³ | 默认 1.0，可配置 |
 | $\tau$ | 半透明透射率 | — | 默认 0.05，可配置 |

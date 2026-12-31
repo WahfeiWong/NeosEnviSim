@@ -10,11 +10,11 @@
 | 地表潜热（蒸散） | Penman–Monteith 单源模型 / 简化 $\beta$ 法 | Allen et al. (1998, FAO-56)；Noilhan & Planton (1989)；Kondo & Saigusa (1994) |
 | 近地层湍流输送 | 中性对数风廓线 + 总体理查森数稳定度修正 | Louis (1979) |
 
-模型的状态变量为表层温度 $T_1$ 与深层温度 $T_2$，分别以日周期（$\tau_1 = 24\ \mathrm{h}$）和更长周期（$\tau_2$，表征年尺度深层热惯性）为特征时间尺度。每个时间步内，模型联立求解地表能量平衡方程
+模型的状态变量为表层温度 $T_1$ 与深层温度 $T_2$，分别以日周期（ $\tau_1 = 24\ \mathrm{h}$）和更长周期（ $\tau_2$，表征年尺度深层热惯性）为特征时间尺度。每个时间步内，模型联立求解地表能量平衡方程
 
 $$R_n = H + LE + G$$
 
-并通过不动点迭代保证该式严格闭合。模型输入为 EPW 逐时气象记录（干球温度、相对湿度、大气压力、水平面总辐射、大气长波辐射、风速等），输出为逐时的 $T_1$、$T_2$、$R_n$、$H$、$LE$、$G$、湿度可用性因子 $\beta$、空气动力学阻力 $r_a$、土壤表面阻力 $r_s$ 以及蒸散发 $ET$。
+并通过不动点迭代保证该式严格闭合。模型输入为 EPW 逐时气象记录（干球温度、相对湿度、大气压力、水平面总辐射、大气长波辐射、风速等），输出为逐时的 $T_1$、 $T_2$、 $R_n$、 $H$、 $LE$、 $G$、湿度可用性因子 $\beta$、空气动力学阻力 $r_a$、土壤表面阻力 $r_s$ 以及蒸散发 $ET$。
 
 适用范围：
 
@@ -30,7 +30,7 @@ $$R_n = H + LE + G$$
 
 $$R_n = H + LE + G$$
 
-符号约定：$R_n$ 向下（指向地表）为正；$H$ 与 $LE$ 向上（离开地表）为正；$G$ 向下（进入土壤）为正。模型在每一子步通过迭代使该式严格成立；当潜热达到物理上限被截断时，超额能量按固定比例再分配（见 §2.5.6），从而在任何工况下都保持能量闭合。
+符号约定： $R_n$ 向下（指向地表）为正； $H$ 与 $LE$ 向上（离开地表）为正； $G$ 向下（进入土壤）为正。模型在每一子步通过迭代使该式严格成立；当潜热达到物理上限被截断时，超额能量按固定比例再分配（见 §2.5.6），从而在任何工况下都保持能量闭合。
 
 | 通量 | 符号 | 单位 | 含义 |
 |---|---|---|---|
@@ -43,7 +43,7 @@ $$R_n = H + LE + G$$
 
 $$R_{n,sw} = (1 - \alpha_s)\,K^{\downarrow}, \qquad K^{\downarrow} = \frac{GHI}{\Delta t_h}$$
 
-EPW 水平面总辐射 $GHI$ 为前一小时累积量（$\mathrm{Wh/m^2}$），除以步长小时数 $\Delta t_h$ 后得到该步内的平均辐照度 $K^{\downarrow}$（$\mathrm{W/m^2}$）。$\alpha_s$ 为地表短波反照率。
+EPW 水平面总辐射 $GHI$ 为前一小时累积量（ $\mathrm{Wh/m^2}$），除以步长小时数 $\Delta t_h$ 后得到该步内的平均辐照度 $K^{\downarrow}$（ $\mathrm{W/m^2}$）。 $\alpha_s$ 为地表短波反照率。
 
 ### 2.3 净长波辐射
 
@@ -51,13 +51,13 @@ $$R_{n,lw} = \varepsilon_s\left(L^{\downarrow} - \sigma T_{g,\mathrm{K}}^{4}\rig
 
 $$R_n = R_{n,sw} + R_{n,lw}$$
 
-式中 $L^{\downarrow}$ 为大气下行长波辐射（取自 EPW 水平红外辐射字段，$\mathrm{W/m^2}$），$T_{g,\mathrm{K}} = T_g + 273.15$ 为地表绝对温度，$\sigma = 5.67\times10^{-8}\ \mathrm{W/(m^2\,K^4)}$。模型将地表视为灰体，长波吸收率等于发射率 $\varepsilon_s$。
+式中 $L^{\downarrow}$ 为大气下行长波辐射（取自 EPW 水平红外辐射字段， $\mathrm{W/m^2}$）， $T_{g,\mathrm{K}} = T_g + 273.15$ 为地表绝对温度， $\sigma = 5.67\times10^{-8}\ \mathrm{W/(m^2\,K^4)}$。模型将地表视为灰体，长波吸收率等于发射率 $\varepsilon_s$。
 
 ### 2.4 感热通量
 
 $$H = \rho_a c_p\,\frac{T_g - T_a}{r_a}$$
 
-式中 $\rho_a c_p$ 为空气定压体积热容（$\rho_a$ 由理想气体定律给出，$c_p = 1004\ \mathrm{J/(kg\,K)}$），$T_g$ 即状态变量 $T_1$，$T_a$ 为空气温度，$r_a$ 为空气动力学阻力（§2.7）。
+式中 $\rho_a c_p$ 为空气定压体积热容（ $\rho_a$ 由理想气体定律给出， $c_p = 1004\ \mathrm{J/(kg\,K)}$）， $T_g$ 即状态变量 $T_1$， $T_a$ 为空气温度， $r_a$ 为空气动力学阻力（§2.7）。
 
 ### 2.5 潜热通量与蒸发模型链
 
@@ -69,11 +69,11 @@ $$H = \rho_a c_p\,\frac{T_g - T_a}{r_a}$$
 
 $$LE = \frac{\Delta\,(R_n - G) + \rho_a c_p\,D_g\,/\,r_a}{\Delta + \gamma\,(1 + r_s / r_a)}$$
 
-式中 $\Delta$ 为饱和水汽压曲线在地表温度处的斜率，$\gamma$ 为干湿表常数，$r_s$ 为土壤表面阻力，$D_g$ 为以地表温度定义的水汽压亏缺：
+式中 $\Delta$ 为饱和水汽压曲线在地表温度处的斜率， $\gamma$ 为干湿表常数， $r_s$ 为土壤表面阻力， $D_g$ 为以地表温度定义的水汽压亏缺：
 
 $$D_g = \max\big(0,\ e_s(T_g) - e_a\big)$$
 
-由于 $G = R_n - H - LE$，$G$ 同时出现在方程两端，故可用能项 $(R_n - G)$ 与地表能量平衡迭代耦合求解（见 §4.3）。
+由于 $G = R_n - H - LE$， $G$ 同时出现在方程两端，故可用能项 $(R_n - G)$ 与地表能量平衡迭代耦合求解（见 §4.3）。
 
 #### 2.5.2 简化 $\beta$ 法
 
@@ -107,7 +107,7 @@ $$\beta^{*} = \beta_{\mathrm{user}}$$
 
 $$\beta^{*} = \frac{S(r) - S(0)}{S(1) - S(0)}$$
 
-该式将原始 S 形曲线两端归一：干土（$r = 0$）时 $\beta^{*} = 0$，饱和（$r = 1$）时 $\beta^{*} = 1$。阈值参数 $a$ 与陡度参数 $b$ 依土壤质地索引取值（见 §3.3）。
+该式将原始 S 形曲线两端归一：干土（ $r = 0$）时 $\beta^{*} = 0$，饱和（ $r = 1$）时 $\beta^{*} = 1$。阈值参数 $a$ 与陡度参数 $b$ 依土壤质地索引取值（见 §3.3）。
 
 **（d）幂律**
 
@@ -121,7 +121,7 @@ $$\beta^{*} = \left(\frac{w_g}{w_{sat}}\right)^{n_\beta}$$
 
 $$r_s = \min\Big(r_{s,\max},\ r_{s,\min}\exp\big[a_s\,(1 - \beta)\big]\Big)$$
 
-边界行为：$\beta \geq 1$（饱和）时 $r_s = r_{s,\min}$；$\beta \leq 0.01$（干燥）时 $r_s = r_{s,\max}$。$r_s$ 亦可由用户直接指定，此时跳过该参数化。
+边界行为： $\beta \geq 1$（饱和）时 $r_s = r_{s,\min}$； $\beta \leq 0.01$（干燥）时 $r_s = r_{s,\max}$。 $r_s$ 亦可由用户直接指定，此时跳过该参数化。
 
 #### 2.5.6 潜热上限与能量再分配
 
@@ -143,11 +143,11 @@ $$\frac{dT_1}{dt} = \frac{2}{\rho C\, d_1}\,G - \frac{2\pi}{\tau_1}\,(T_1 - T_2)
 
 $$\frac{dT_2}{dt} = \frac{1}{\rho C\, d_2}\,G + \frac{2\pi}{\tau_2}\,(T_1 - T_2)$$
 
-其中恢复项系数 $2\pi/\tau_1$、$2\pi/\tau_2$ 分别对应日周期与深层慢变周期的松弛。时间常数取
+其中恢复项系数 $2\pi/\tau_1$、 $2\pi/\tau_2$ 分别对应日周期与深层慢变周期的松弛。时间常数取
 
 $$\tau_1 = 86400\ \mathrm{s}\ (24\ \mathrm{h}), \qquad \tau_2 = \mathrm{clip}\Big(\tau_1\,\frac{d_2}{0.5\ \mathrm{m}},\ \tau_1,\ 10\,\tau_1\Big)$$
 
-$\rho C$ 为土壤容积热容，由土类预设给出（§3.1）；$d_1$、$d_2$ 分别为表层与深层厚度。
+$\rho C$ 为土壤容积热容，由土类预设给出（§3.1）； $d_1$、 $d_2$ 分别为表层与深层厚度。
 
 ### 2.7 近地层阻力与稳定度修正
 
@@ -168,9 +168,9 @@ $$Ri = \frac{g\,(T_g - T_a)\,z}{(T_a + 273.15)\,u^{2}(z)}$$
 按 Louis (1979) 参数化修正阻力：
 
 $$f_{\mathrm{stab}} = \begin{cases}
-\big(1 + c\sqrt{-Ri}\big)^{-1}, & Ri < 0 \quad \text{（不稳定）} \\[6pt]
-1 + d\,Ri, & Ri > 0 \quad \text{（稳定）} \\[6pt]
-1, & Ri = 0 \quad \text{（中性）}
+\big(1 + c\sqrt{-Ri}\big)^{-1}, & Ri < 0 \quad \text{(unstable)} \\[6pt]
+1 + d\,Ri, & Ri > 0 \quad \text{(stable)} \\[6pt]
+1, & Ri = 0 \quad \text{(neutral)}
 \end{cases}
 \qquad r_a \leftarrow r_a\,f_{\mathrm{stab}}$$
 
@@ -198,11 +198,11 @@ $$\gamma = 0.665\times10^{-3}\,P \quad [\mathrm{kPa/^{\circ}C}], \qquad \rho_a =
 
 $$\lambda(T) = 2.501\times10^{6} - 2361\,T \quad [\mathrm{J/kg}]$$
 
-蒸散发换算与参考蒸散发（FAO-56 草地参考面，$r_a^{\mathrm{ref}} = 208/u$、$r_s^{\mathrm{ref}} = 70\ \mathrm{s/m}$）：
+蒸散发换算与参考蒸散发（FAO-56 草地参考面， $r_a^{\mathrm{ref}} = 208/u$、 $r_s^{\mathrm{ref}} = 70\ \mathrm{s/m}$）：
 
 $$ET = \frac{LE}{\lambda(T_a)}\times 3600 \quad [\mathrm{mm/h}], \qquad ET_{\mathrm{ref}} = \frac{1}{\lambda(T_a)}\,\frac{\Delta\,(R_n - G) + \rho_a c_p\,D_a\,/\,r_a^{\mathrm{ref}}}{\Delta + \gamma\,(1 + r_s^{\mathrm{ref}} / r_a^{\mathrm{ref}})}\times 3600 \quad [\mathrm{mm/h}]$$
 
-其中 $D_a = \max(0,\ e_s(T_a) - e_a)$，$\Delta$ 取空气温度处的斜率。
+其中 $D_a = \max(0,\ e_s(T_a) - e_a)$， $\Delta$ 取空气温度处的斜率。
 
 ---
 
@@ -238,7 +238,7 @@ $$ET = \frac{LE}{\lambda(T_a)}\times 3600 \quad [\mathrm{mm/h}], \qquad ET_{\mat
 | 湿黏土 | 2.0 | 2.8 | $0.71\times10^{-6}$ | 0.15 | 0.95 |
 | 沥青混凝土 | 1.25 | 2.15 | $0.58\times10^{-6}$ | 0.15 | 0.95 |
 
-注：Force-Restore 时间积分中直接参与的物性为 $\rho C$、$d_1$、$d_2$；$\lambda_s$ 与 $\alpha_d$ 作为土类参考属性保留。
+注：Force-Restore 时间积分中直接参与的物性为 $\rho C$、 $d_1$、 $d_2$； $\lambda_s$ 与 $\alpha_d$ 作为土类参考属性保留。
 
 ### 3.2 表层空气动力学参数（`SoilSurfaceConfig`）
 
@@ -248,7 +248,7 @@ $$ET = \frac{LE}{\lambda(T_a)}\times 3600 \quad [\mathrm{mm/h}], \qquad ET_{\mat
 | $z_{0m}$ | `MomentumRoughnessLength` | 动量粗糙度 | $\mathrm{m}$ | 0.001 |
 | $z_{0h}$ | `ScalarRoughnessLength` | 热量/水汽标量粗糙度 | $\mathrm{m}$ | $10^{-4}$ |
 | $\kappa$ | `KarmanConstant` | 冯·卡门常数 | -- | 0.41 |
-| $r_a$ | `AerodynamicResistance` | 用户直接指定的阻力（$>0$ 时生效） | $\mathrm{s/m}$ | $-1$（不生效） |
+| $r_a$ | `AerodynamicResistance` | 用户直接指定的阻力（ $>0$ 时生效） | $\mathrm{s/m}$ | $-1$（不生效） |
 | -- | `UseStabilityCorrection` | 启用稳定度修正 | -- | false |
 | $c,\ d$ | `StabilityC` / `StabilityD` | Louis 修正系数 | -- | 5.0 / 5.0 |
 | $r_{a,\min}$ | `MinAerodynamicResistance` | 阻力下限 | $\mathrm{s/m}$ | 10 |
@@ -268,7 +268,7 @@ $$ET = \frac{LE}{\lambda(T_a)}\times 3600 \quad [\mathrm{mm/h}], \qquad ET_{\mat
 | $r_{s,\min}$ | `MinSoilResistance` | 湿润土壤表面阻力 | $\mathrm{s/m}$ | 50 |
 | $r_{s,\max}$ | `MaxSoilResistance` | 干燥土壤表面阻力 | $\mathrm{s/m}$ | 500 |
 | $a_s$ | `BetaSensitivityIndex` | 阻力对 $\beta$ 的敏感指数 | -- | 5.0 |
-| $r_s$ | `SoilSurfaceResistance` | 用户直接指定的土壤阻力（$>0$ 时生效） | $\mathrm{s/m}$ | $-1$（不生效） |
+| $r_s$ | `SoilSurfaceResistance` | 用户直接指定的土壤阻力（ $>0$ 时生效） | $\mathrm{s/m}$ | $-1$（不生效） |
 | -- | `ForceWetSurface` / `ForcedWetBeta` | 强制湿润表面及其 $\beta$ | -- | false / 1.0 |
 
 Kondo–Saigusa 方案的质地参数：
@@ -287,7 +287,7 @@ Kondo–Saigusa 方案的质地参数：
 
 ### 4.1 时间离散与子步
 
-每个 EPW 时间步（$\Delta t_h$ 小时）等分为 $N_{\mathrm{sub}} = 10$ 个子步，子步长 $\Delta t = 3600\,\Delta t_h / N_{\mathrm{sub}}$ 秒。子步划分使表层热惯性 $\rho C\,d_1$ 与小时尺度强迫的时间尺度相匹配，抑制显式积分的数值振荡。
+每个 EPW 时间步（ $\Delta t_h$ 小时）等分为 $N_{\mathrm{sub}} = 10$ 个子步，子步长 $\Delta t = 3600\,\Delta t_h / N_{\mathrm{sub}}$ 秒。子步划分使表层热惯性 $\rho C\,d_1$ 与小时尺度强迫的时间尺度相匹配，抑制显式积分的数值振荡。
 
 ### 4.2 表层温度迭代
 
@@ -295,11 +295,11 @@ Kondo–Saigusa 方案的质地参数：
 
 $$\mathrm{Res} = \big|T_1^{\mathrm{new}} - T_1^{\mathrm{guess}}\big|\,\frac{\rho C\, d_1}{\Delta t} \;<\; \max\big(\mathrm{tol},\ 10^{-6}\big) \quad [\mathrm{W/m^2}]$$
 
-未收敛时按松弛因子 0.5 更新猜测值：$T_1^{\mathrm{guess}} \leftarrow 0.5\,(T_1^{\mathrm{guess}} + T_1^{\mathrm{new}})$；单个子步最多迭代 20 次。该松弛有效阻尼长波辐射 $\sigma T_g^4$ 反馈引起的振荡。
+未收敛时按松弛因子 0.5 更新猜测值： $T_1^{\mathrm{guess}} \leftarrow 0.5\,(T_1^{\mathrm{guess}} + T_1^{\mathrm{new}})$；单个子步最多迭代 20 次。该松弛有效阻尼长波辐射 $\sigma T_g^4$ 反馈引起的振荡。
 
 ### 4.3 Penman–Monteith 与地热通量的耦合迭代
 
-选用 Penman–Monteith 方法时，$LE$ 依赖于 $G$（可用能 $R_n - G$），而 $G$ 又是能量平衡余项，二者在子步内嵌套迭代：以前一子步的 $G$ 为初值，迭代
+选用 Penman–Monteith 方法时， $LE$ 依赖于 $G$（可用能 $R_n - G$），而 $G$ 又是能量平衡余项，二者在子步内嵌套迭代：以前一子步的 $G$ 为初值，迭代
 
 $$G^{\mathrm{new}} = R_n - H - LE^{(k)}, \qquad G^{(k+1)} = 0.5\,\big(G^{(k)} + G^{\mathrm{new}}\big)$$
 
@@ -311,17 +311,19 @@ $$G^{\mathrm{new}} = R_n - H - LE^{(k)}, \qquad G^{(k+1)} = 0.5\,\big(G^{(k)} + 
 
 $$T_2 \leftarrow T_2 + \Delta t\,\Big[\frac{G}{\rho C\, d_2} + \frac{2\pi}{\tau_2}\,(T_1 - T_2)\Big]$$
 
-逐子步收敛后的通量（$R_n$、$H$、$LE$、$G$、$\beta$、$r_a$、$r_s$）累加并除以 $N_{\mathrm{sub}}$，得到对应整个 EPW 时间步的平均输出。
+逐子步收敛后的通量（ $R_n$、 $H$、 $LE$、 $G$、 $\beta$、 $r_a$、 $r_s$）累加并除以 $N_{\mathrm{sub}}$，得到对应整个 EPW 时间步的平均输出。
 
 ### 4.5 初始化
 
-$$T_1(0) = \text{用户指定值，缺省取首小时气温}; \qquad T_2(0) = \text{用户指定值，缺省取年平均气温，再缺省取首小时气温}$$
+$$T_1(0) = T_{1,0}; \qquad T_2(0) = T_{2,0}$$
+
+其中 $T_{1,0}$ 可由用户直接指定，缺省取首小时气温； $T_{2,0}$ 可由用户直接指定，缺省取年平均气温，再缺省取首小时气温。
 
 ### 4.6 稳定性与界限
 
-- 风速下限 $0.1\ \mathrm{m/s}$，$r_a$ 裁剪至 $[10,\ 500]\ \mathrm{s/m}$，$r_s$ 裁剪至 $[r_{s,\min},\ r_{s,\max}]$；
-- $\beta$ 裁剪至 $[\beta_{\min},\ 1]$；$LE$ 非负且不超过 $LE_{\max}$；
-- $\tau_2$ 裁剪至 $[\tau_1,\ 10\tau_1]$；$d_1$、$d_2$ 下限 $10^{-3}\ \mathrm{m}$；
+- 风速下限 $0.1\ \mathrm{m/s}$， $r_a$ 裁剪至 $[10,\ 500]\ \mathrm{s/m}$， $r_s$ 裁剪至 $[r_{s,\min},\ r_{s,\max}]$；
+- $\beta$ 裁剪至 $[\beta_{\min},\ 1]$； $LE$ 非负且不超过 $LE_{\max}$；
+- $\tau_2$ 裁剪至 $[\tau_1,\ 10\tau_1]$； $d_1$、 $d_2$ 下限 $10^{-3}\ \mathrm{m}$；
 - 收敛容差下限 $10^{-6}\ \mathrm{W/m^2}$，防止病态容差。
 
 ---
@@ -334,7 +336,7 @@ EPW 逐时气象 → 预处理（单位换算、缺失回退、覆盖输入）�
 
 ### 5.2 EPW 气象输入
 
-模型读取 EPW 逐时记录中的：干球温度、相对湿度、大气压力、水平面总辐射（GHI）、水平红外辐射（下行长波）、风速。其中 GHI 与水平红外辐射为小时累积量（$\mathrm{Wh/m^2}$），按 $\Delta t_h$ 折算为平均辐照度（$\mathrm{W/m^2}$）；气压小于 $10\ \mathrm{kPa}$ 视为缺失，回退取标准海平面气压 $101.325\ \mathrm{kPa}$。
+模型读取 EPW 逐时记录中的：干球温度、相对湿度、大气压力、水平面总辐射（GHI）、水平红外辐射（下行长波）、风速。其中 GHI 与水平红外辐射为小时累积量（ $\mathrm{Wh/m^2}$），按 $\Delta t_h$ 折算为平均辐照度（ $\mathrm{W/m^2}$）；气压小于 $10\ \mathrm{kPa}$ 视为缺失，回退取标准海平面气压 $101.325\ \mathrm{kPa}$。
 
 ### 5.3 风速高度订正
 
@@ -350,11 +352,11 @@ EPW 风速视为 10 m 参考高度值，经 §2.7 的中性对数廓线折算到
 
 1. **集总双层结构**：Force-Restore 为两层集总参数化，不能解析土壤内部的连续温度剖面；需要精细剖面或多层热传导的场合应使用一维多层土壤模型。
 2. **单源假设**：Penman–Monteith 按单层均匀表面（裸土/均一铺装）处理；植被覆盖、冠层分层或复合下垫面需采用多层或多源模型。
-3. **土壤湿度为外部给定**：$w_g$ 不参与土壤水收支的时间积分，降雨、灌溉与干燥过程需由外部提供时间序列或常值。
+3. **土壤湿度为外部给定**： $w_g$ 不参与土壤水收支的时间积分，降雨、灌溉与干燥过程需由外部提供时间序列或常值。
 4. **长波简化**：地表按灰体处理，大气发射率的影响并入 EPW 下行长波输入；复杂几何（天空可视因子、周边表面）引起的长波重分配不在本模块内。
 5. **湍流参数化**：稳定度修正为基于总体理查森数的体参数化（Louis 1979），在强稳定、极低风速或高粗糙下垫面条件下精度有限。
 6. **不考虑的过程**：雪盖、冻土相变、水平平流与侧向热传导、土壤水的垂直运移均不包含。
-7. **数值保护的意义**：$LE_{\max}$ 与能量再分配是数值保护机制，触发时保持能量闭合，但意味着该时步的潜热受人为上限约束，解释结果时应予以注意。
+7. **数值保护的意义**： $LE_{\max}$ 与能量再分配是数值保护机制，触发时保持能量闭合，但意味着该时步的潜热受人为上限约束，解释结果时应予以注意。
 
 ---
 

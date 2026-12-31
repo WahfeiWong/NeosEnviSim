@@ -33,11 +33,11 @@ A **gross-area convention** applies throughout: the face area $A$ is the module 
 
 The solar position at each time is obtained with the NREL Solar Position Algorithm (SPA). In EPW records Hour=1, Minute=60 denotes the interval 00:00–01:00; the model evaluates the **midpoint** of that hourly interval (full hour plus 30 min) to match the interval-average meaning of hourly irradiance. Inputs include year, month, day, hour, minute, second, time zone, latitude, longitude, elevation, atmospheric pressure, dry-bulb temperature, and the year-dependent atmospheric correction $\Delta T$ (`EstimateDeltaT`), with $\Delta U_1 = 0$. The outputs are the solar zenith angle $Z$ and the azimuth (astronomical convention: 0° = South, clockwise).
 
-When $Z \geq 90.8334°$ (the sunset threshold including atmospheric refraction) the hour is classified as night: all irradiance and energy terms are set to zero and the cell temperature equals the ambient temperature.
+When $Z \geq 90.8334^{\circ}$ (the sunset threshold including atmospheric refraction) the hour is classified as night: all irradiance and energy terms are set to zero and the cell temperature equals the ambient temperature.
 
 ### 2.2 Sun Direction Vector
 
-The astronomical azimuth is converted to the geographic azimuth $A = A_{\text{astro}} + 180° \pmod{360°}$ (0° = North, clockwise), and the unit vector pointing to the sun is constructed in the local frame (X = East, Y = North, Z = Up):
+The astronomical azimuth is converted to the geographic azimuth $A = A_{\text{astro}} + 180^{\circ} \pmod{360^{\circ}}$ (0° = North, clockwise), and the unit vector pointing to the sun is constructed in the local frame (X = East, Y = North, Z = Up):
 
 $$\vec{s} = \left(\sin A \sin Z,\; \cos A \sin Z,\; \cos Z\right)$$
 
@@ -175,7 +175,7 @@ $$G_{\text{diff,Perez}} = I_{\text{DH}} \left[ (1 - F_1)\frac{1 + \cos\beta}{2} 
 
 with
 
-$$a = \max(0, \cos\theta), \qquad b = \max\!\left(\cos 85°,\; \cos Z\right)$$
+$$a = \max(0, \cos\theta), \qquad b = \max\!\left(\cos 85^{\circ},\; \cos Z\right)$$
 
 Sky brightness $\varepsilon$ and atmospheric clarity $\Delta$:
 
@@ -190,18 +190,18 @@ where $Z_{\text{rad}} = Z\pi/180$, and $c_{\text{cs}}$, $c_{\text{hb}}$ are scal
 | Bin | $\varepsilon$ range | $f_{11}$ | $f_{12}$ | $f_{13}$ | $f_{21}$ | $f_{22}$ | $f_{23}$ |
 |:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
 | 1 | $<1.065$ | −0.008 | 0.588 | −0.062 | −0.060 | 0.072 | −0.022 |
-| 2 | $1.065$–$1.230$ | 0.130 | 0.683 | −0.151 | −0.019 | 0.066 | −0.029 |
-| 3 | $1.230$–$1.500$ | 0.330 | 0.487 | −0.221 | 0.055 | −0.064 | −0.026 |
-| 4 | $1.500$–$1.950$ | 0.568 | 0.187 | −0.295 | 0.109 | −0.152 | −0.014 |
-| 5 | $1.950$–$2.800$ | 0.873 | −0.392 | −0.362 | 0.226 | −0.462 | 0.001 |
-| 6 | $2.800$–$4.500$ | 1.132 | −1.237 | −0.412 | 0.288 | −0.823 | 0.056 |
-| 7 | $4.500$–$6.200$ | 1.060 | −1.600 | −0.359 | 0.264 | −1.127 | 0.131 |
+| 2 | $1.065$– $1.230$ | 0.130 | 0.683 | −0.151 | −0.019 | 0.066 | −0.029 |
+| 3 | $1.230$– $1.500$ | 0.330 | 0.487 | −0.221 | 0.055 | −0.064 | −0.026 |
+| 4 | $1.500$– $1.950$ | 0.568 | 0.187 | −0.295 | 0.109 | −0.152 | −0.014 |
+| 5 | $1.950$– $2.800$ | 0.873 | −0.392 | −0.362 | 0.226 | −0.462 | 0.001 |
+| 6 | $2.800$– $4.500$ | 1.132 | −1.237 | −0.412 | 0.288 | −0.823 | 0.056 |
+| 7 | $4.500$– $6.200$ | 1.060 | −1.600 | −0.359 | 0.264 | −1.127 | 0.131 |
 | 8 | $\geq 6.200$ | 0.678 | −0.327 | −0.250 | 0.156 | −1.377 | 0.251 |
 
 **Selection and fallback rules**:
 
 1. If the Perez model is disabled, or $I_{\text{DH}} \leq 0$, the isotropic model is used;
-2. If $Z \geq 90°$, or $I_{\text{GH}} > 0$ with $I_{\text{DH}}/I_{\text{GH}} < \eta_{\text{dd}}$ (default 0.01), the Perez formulation becomes numerically unstable at low diffuse fractions, so the model falls back to isotropic;
+2. If $Z \geq 90^{\circ}$, or $I_{\text{GH}} > 0$ with $I_{\text{DH}}/I_{\text{GH}} < \eta_{\text{dd}}$ (default 0.01), the Perez formulation becomes numerically unstable at low diffuse fractions, so the model falls back to isotropic;
 3. When $\kappa_{\text{SVF}} < 0.3$, the visible sky patch is too small for anisotropy to be meaningful; the isotropic reference is used with the occlusion-ratio weighting (an engineering treatment for urban canyons).
 
 ### 4.3 Ground Reflection
@@ -399,7 +399,7 @@ Inverter loss (accumulated as $\sum_h \max(0, E_{\text{DC}} - E_{\text{AC}})$) a
 
 - **Time range and year wrap**: the time settings specify the start and end hour-of-year (HOY). If the end HOY is smaller than the start HOY, the period wraps across the year boundary and is enumerated modulo the number of hours:
 $$\text{hoy}_k = (\text{hoy}_{\text{start}} + k) \bmod N_{\text{hours}}, \qquad k = 0, \dots, N-1$$
-- **Night and zero-radiation periods**: when $I_{\text{DN}} \leq 0$ and $I_{\text{DH}} \leq 0$, or SPA fails, or $Z \geq 90.8334°$, zero is still written into all hourly arrays to keep the hourly series aligned (in particular the front and rear arrays have identical length), and the cell temperature is recorded as ambient temperature.
+- **Night and zero-radiation periods**: when $I_{\text{DN}} \leq 0$ and $I_{\text{DH}} \leq 0$, or SPA fails, or $Z \geq 90.8334^{\circ}$, zero is still written into all hourly arrays to keep the hourly series aligned (in particular the front and rear arrays have identical length), and the cell temperature is recorded as ambient temperature.
 - **EPW contract**: the present implementation uses hourly EPW records as the input basis (each record represents 1 h interval-mean irradiance, sampled at the mid-point of the full hour plus 30 min); the time step $\Delta t_h$ is taken from the EPW record time-step information.
 - **System loss**: $f_{\text{loss}}$ is clamped to $[0,1]$ with a multiplier $1 - f_{\text{loss}}$ applied to both front and rear DC energy.
 
@@ -470,7 +470,7 @@ Results are organized by physical category: geometry (mesh, face centres, normal
 | Rated AC Power | $P_{\text{ac,rated}}$ | W | 10000 | Inverter rated AC power (floor 100) |
 | Nominal Efficiency | $\eta_{\text{nom}}$ | — | 0.96 | Nominal efficiency (clamped 0.85–0.999) |
 | MPPT Min Voltage | $V_{\min}$ | V | 200 | Minimum MPPT DC voltage |
-| MPPT Max Voltage | $V_{\max}$ | V | 800 | Maximum MPPT DC voltage (≥$V_{\min}+10$) |
+| MPPT Max Voltage | $V_{\max}$ | V | 800 | Maximum MPPT DC voltage (≥ $V_{\min}+10$) |
 | Clipping Ratio | $r_{\text{clip}}$ | — | 1.0 | Clipping-limit multiplier (floor 0.5) |
 | Night Tare Loss | $P_{\text{tare}}$ | W | 5 | Night tare-loss threshold |
 | Nominal Vmp | $V_{\text{mp}}$ | V | 35 | Module STC maximum-power voltage |

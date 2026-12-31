@@ -31,13 +31,13 @@
 
 ### 2.1 太阳位置（NREL-SPA）
 
-时段内每一时刻的太阳位置由 NREL 太阳位置算法（SPA）求取。EPW 记录中 Hour=1、Minute=60 代表 00:00–01:00 区间，模型取该小时的**中点时刻**（即整点加 30 min）计算太阳位置，以匹配逐时辐照度的区间平均含义。输入量包括年、月、日、时、分、秒、时区、经纬度、海拔、大气压力、干球温度，以及随年份估计的大气修正量 $\Delta T$（`EstimateDeltaT`），$\Delta U_1 = 0$。输出太阳天顶角 $Z$ 与方位角（天文惯例：0°=南，顺时针）。
+时段内每一时刻的太阳位置由 NREL 太阳位置算法（SPA）求取。EPW 记录中 Hour=1、Minute=60 代表 00:00–01:00 区间，模型取该小时的**中点时刻**（即整点加 30 min）计算太阳位置，以匹配逐时辐照度的区间平均含义。输入量包括年、月、日、时、分、秒、时区、经纬度、海拔、大气压力、干球温度，以及随年份估计的大气修正量 $\Delta T$（`EstimateDeltaT`）， $\Delta U_1 = 0$。输出太阳天顶角 $Z$ 与方位角（天文惯例：0°=南，顺时针）。
 
-当 $Z \geq 90.8334°$（含大气折射的日落阈值）时判定为夜间，该小时所有辐射量、发电量置零，电池温度取环境温度。
+当 $Z \geq 90.8334^{\circ}$（含大气折射的日落阈值）时判定为夜间，该小时所有辐射量、发电量置零，电池温度取环境温度。
 
 ### 2.2 太阳方向向量
 
-将天文方位角转换为地理方位角 $A = A_{\text{astro}} + 180° \pmod{360°}$（0°=北，顺时针），并在局部坐标系（X=东，Y=北，Z=上）中构造指向太阳的单位向量：
+将天文方位角转换为地理方位角 $A = A_{\text{astro}} + 180^{\circ} \pmod{360^{\circ}}$（0°=北，顺时针），并在局部坐标系（X=东，Y=北，Z=上）中构造指向太阳的单位向量：
 
 $$\vec{s} = \left(\sin A \sin Z,\; \cos A \sin Z,\; \cos Z\right)$$
 
@@ -77,7 +77,7 @@ $$z_i = 1 - \frac{i + 0.5}{N}, \quad r_i = \sqrt{1 - z_i^2}, \quad \varphi_i = \
 
 ### 3.2 分解视角因子
 
-视角因子按固定天空半球定义：$F_{\text{SVF}}$ 为面元在无遮挡或有遮挡（含阵列自遮挡）时看到**固定天空半球**的比例。设 $N$ 为天空半球总采样方向数，对面元正面半球内的天空方向按遮挡类型划分为四个互斥类别，各类计数均除以 $N$：
+视角因子按固定天空半球定义： $F_{\text{SVF}}$ 为面元在无遮挡或有遮挡（含阵列自遮挡）时看到**固定天空半球**的比例。设 $N$ 为天空半球总采样方向数，对面元正面半球内的天空方向按遮挡类型划分为四个互斥类别，各类计数均除以 $N$：
 
 $$F_{\text{SVF}} = \frac{N_{\text{sky}}}{N}, \quad F_{\text{OVF,opaque}} = \frac{N_{\text{opaque}}}{N}, \quad F_{\text{TVF}} = \frac{N_{\text{tree}}}{N}, \quad F_{\text{TRVF}} = \frac{N_{\text{trans}}}{N}$$
 
@@ -88,11 +88,11 @@ $$F_{\text{SVF}} = \frac{N_{\text{sky}}}{N}, \quad F_{\text{OVF,opaque}} = \frac
 | $F_{\text{TVF}}$ | 树木视角因子 | 树木细节网格（TreeDetail） |
 | $F_{\text{TRVF}}$ | 半透明视角因子 | 半透明遮阳网格（TranslucentShade） |
 
-四个分量之和等于天空半球落在面元正面半球内的几何份额 $F_{\text{geom}}^{\text{front}}$（仅对朝上的面元，$\theta=\arccos(n_z)$ 为法向与天顶的夹角，数值上等于倾角 $\beta$）：
+四个分量之和等于天空半球落在面元正面半球内的几何份额 $F_{\text{geom}}^{\text{front}}$（仅对朝上的面元， $\theta=\arccos(n_z)$ 为法向与天顶的夹角，数值上等于倾角 $\beta$）：
 
 $$F_{\text{SVF}} + F_{\text{OVF,opaque}} + F_{\text{TVF}} + F_{\text{TRVF}} = F_{\text{geom}}^{\text{front}} = 1-\frac{\theta}{\pi}$$
 
-无遮挡时 $F_{\text{SVF}} = 1-\beta/\pi$：水平面（$\beta=0$）为 1，竖直面（$\beta=\pi/2$）为 0.5，倾斜面小于 1。背面以 $-\vec{n}$ 执行同样的采样与分类，其几何份额为 $F_{\text{geom}}^{\text{rear}} = \theta/\pi$，无遮挡时 $F_{\text{SVF,rear}} = \beta/\pi$：水平面背面为 0，竖直面为 0.5，无遮挡时正背面之和为 1。代码中 $F_{\text{geom}}$ 取同一批采样方向中落在面元半球内的计数占比 $N_{\text{valid}}/N$。
+无遮挡时 $F_{\text{SVF}} = 1-\beta/\pi$：水平面（ $\beta=0$）为 1，竖直面（ $\beta=\pi/2$）为 0.5，倾斜面小于 1。背面以 $-\vec{n}$ 执行同样的采样与分类，其几何份额为 $F_{\text{geom}}^{\text{rear}} = \theta/\pi$，无遮挡时 $F_{\text{SVF,rear}} = \beta/\pi$：水平面背面为 0，竖直面为 0.5，无遮挡时正背面之和为 1。代码中 $F_{\text{geom}}$ 取同一批采样方向中落在面元半球内的计数占比 $N_{\text{valid}}/N$。
 
 为便于按倾斜面基准辐照度加权，定义相对于“面元可见天空几何份额”的遮挡比：
 
@@ -102,7 +102,7 @@ $$\kappa_i = \frac{F_i}{F_{\text{geom}}}, \quad i \in \{\text{SVF}, \text{OVF}, 
 
 **分类优先级**：同一方向若同时与多类障碍物相交，按“不透光 > 树木细节 > 半透明遮阳”归类，从而避免建筑后的树冠被错误计入植被透射类别。简化冠层网格（TreeCanopy）仅用于 Beer-Lambert 路径长度与漫射特征厚度，**不参与**视角因子遮挡判定。
 
-射线起点沿面元法向偏移 $d_{\text{off}}$（默认 0.01 m），以交点距离 $t \in (0.001,\, d_{\max}]$ 判定相交，$d_{\max}$ 为最大追踪距离（默认 10000 m）。
+射线起点沿面元法向偏移 $d_{\text{off}}$（默认 0.01 m），以交点距离 $t \in (0.001,\, d_{\max}]$ 判定相交， $d_{\max}$ 为最大追踪距离（默认 10000 m）。
 
 ### 3.3 直射透射因子
 
@@ -117,7 +117,7 @@ $$\tau_{\text{DNI}} = \tau_{\text{opaque}} \cdot \tau_{\text{tree}} \cdot \tau_{
 
 $$\tau_{\text{tree}} = \exp\left(-k_c \cdot \text{LAD} \cdot s\right)$$
 
-其中 $k_c$ 为消光系数，$\text{LAD}$ 为叶面积密度，$s$ 为射线在各冠层网格内穿行弦长之和：
+其中 $k_c$ 为消光系数， $\text{LAD}$ 为叶面积密度， $s$ 为射线在各冠层网格内穿行弦长之和：
 
 $$s = \sum_{m} \left(t_{\max}^{(m)} - t_{\text{entry}}^{(m)}\right)$$
 
@@ -129,7 +129,7 @@ $$s = \sum_{m} \left(t_{\max}^{(m)} - t_{\text{entry}}^{(m)}\right)$$
 
 **光伏阵列自身参与遮挡**：直射计算时将全部光伏组件网格并入不透光障碍物集合（与视角因子计算中将其他组件视为不透光遮挡一致），因此行间与组件间的相互遮挡会同时作用于直射与散射分量。直射射线自面元中心发出、不做法向偏移，射线起点所在面元由求交距离阈值 $t > 0.001$ m 排除，从而避免自遮挡。冠层路径长度由射线与各简化冠层网格的全部交点统计：对每个网格取落在 $(0.001, d_{\max}]$ 内的交点，若交点数为奇数（起点位于冠层内）则取入射距离为 0，否则取最小交点距离为入射距离，以最大交点距离减之即得该网格内的弦长。
 
-日照时数（sunshine hour）按几何可见性统计：当 $\tau_{\text{DNI}} > 0.001$、$\cos\theta > 0$ 且 $I_{\text{DN}} > 0$ 时，认为太阳从正面可见，累计该时刻步长；背面同理，以 $-\cos\theta > 0$ 且背面射线未被遮挡为判定条件。
+日照时数（sunshine hour）按几何可见性统计：当 $\tau_{\text{DNI}} > 0.001$、 $\cos\theta > 0$ 且 $I_{\text{DN}} > 0$ 时，认为太阳从正面可见，累计该时刻步长；背面同理，以 $-\cos\theta > 0$ 且背面射线未被遮挡为判定条件。
 
 ### 3.4 简化遮挡的适用范围
 
@@ -151,7 +151,7 @@ $$G_{\text{front}} = G_{\text{dir}} + G_{\text{diff,eff}} + G_{\text{gr}}$$
 
 $$G_{\text{dir}} = I_{\text{DN}} \cdot \max(0, \cos\theta) \cdot \text{IAM}(\theta) \cdot \tau_{\text{DNI}}$$
 
-当 $I_{\text{DN}} \leq 0$、$\cos\theta \leq 0$ 或 $\tau_{\text{DNI}} \leq 0.001$ 时 $G_{\text{dir}} = 0$。
+当 $I_{\text{DN}} \leq 0$、 $\cos\theta \leq 0$ 或 $\tau_{\text{DNI}} \leq 0.001$ 时 $G_{\text{dir}} = 0$。
 
 ### 4.2 散射辐射
 
@@ -159,11 +159,11 @@ $$G_{\text{dir}} = I_{\text{DN}} \cdot \max(0, \cos\theta) \cdot \text{IAM}(\the
 
 $$G_{\text{diff,eff}} = G_{\text{diff,base}} \left( \kappa_{\text{SVF}} + \kappa_{\text{TVF}} \cdot \tau_{\text{tree},l} + \kappa_{\text{TRVF}} \cdot \tau_{\text{mat}} \right)$$
 
-其中 $G_{\text{diff,base}}$ 已包含倾斜面的倾角因子 $(1+\cos\beta)/2$，因此加权因子采用以面元可见天空几何份额归一化的遮挡比 $\kappa_i$：无遮挡时 $\kappa_{\text{SVF}} = 1$，倾斜面散射退化为标准各向同性或 Perez 基准值；全部被遮挡时 $\kappa_{\text{SVF}} = 0$。植被漫射透射因子 $\tau_{\text{tree},l} = \exp(-k_c \cdot \text{LAD} \cdot l)$，$l$ 为**特征冠层厚度**，取所有简化冠层网格联合包围盒的竖向尺度：
+其中 $G_{\text{diff,base}}$ 已包含倾斜面的倾角因子 $(1+\cos\beta)/2$，因此加权因子采用以面元可见天空几何份额归一化的遮挡比 $\kappa_i$：无遮挡时 $\kappa_{\text{SVF}} = 1$，倾斜面散射退化为标准各向同性或 Perez 基准值；全部被遮挡时 $\kappa_{\text{SVF}} = 0$。植被漫射透射因子 $\tau_{\text{tree},l} = \exp(-k_c \cdot \text{LAD} \cdot l)$， $l$ 为**特征冠层厚度**，取所有简化冠层网格联合包围盒的竖向尺度：
 
 $$l = \max\left(0,\; Z_{\max} - Z_{\min}\right)$$
 
-不透光障碍物所遮挡的方向（$\kappa_{\text{OVF,opaque}}$）对散射无贡献，故不出现在上式中。
+不透光障碍物所遮挡的方向（ $\kappa_{\text{OVF,opaque}}$）对散射无贡献，故不出现在上式中。
 
 **各向同性模型（Liu & Jordan, 1963）**：
 
@@ -175,7 +175,7 @@ $$G_{\text{diff,Perez}} = I_{\text{DH}} \left[ (1 - F_1)\frac{1 + \cos\beta}{2} 
 
 其中：
 
-$$a = \max(0, \cos\theta), \qquad b = \max\!\left(\cos 85°,\; \cos Z\right)$$
+$$a = \max(0, \cos\theta), \qquad b = \max\!\left(\cos 85^{\circ},\; \cos Z\right)$$
 
 天空亮度参数 $\varepsilon$ 与大气清澈度参数 $\Delta$：
 
@@ -185,23 +185,23 @@ $$\varepsilon = \frac{(I_{\text{DH}} + I_{\text{DN}})/I_{\text{DH}} + 5.535 \tim
 
 $$F_1 = \max\!\left(0,\; f_{11} + f_{12}\Delta + f_{13} Z_{\text{rad}}\right) \cdot c_{\text{cs}}, \qquad F_2 = \left(f_{21} + f_{22}\Delta + f_{23} Z_{\text{rad}}\right) \cdot c_{\text{hb}}$$
 
-其中 $Z_{\text{rad}} = Z\pi/180$，$c_{\text{cs}}$、$c_{\text{hb}}$ 分别为环日与地平线增亮缩放系数（默认 1.0）。按 Perez 原文，仅对 $F_1$ 作非负截断，$F_2$ 允许为负（表征地平线变暗）。系数 $(f_{1j}, f_{2j})$ 按 $\varepsilon$ 的 8 个区间取值（Perez et al., 1990, Table 1）：
+其中 $Z_{\text{rad}} = Z\pi/180$， $c_{\text{cs}}$、 $c_{\text{hb}}$ 分别为环日与地平线增亮缩放系数（默认 1.0）。按 Perez 原文，仅对 $F_1$ 作非负截断， $F_2$ 允许为负（表征地平线变暗）。系数 $(f_{1j}, f_{2j})$ 按 $\varepsilon$ 的 8 个区间取值（Perez et al., 1990, Table 1）：
 
 | 档位 | $\varepsilon$ 区间 | $f_{11}$ | $f_{12}$ | $f_{13}$ | $f_{21}$ | $f_{22}$ | $f_{23}$ |
 |:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
 | 1 | $<1.065$ | −0.008 | 0.588 | −0.062 | −0.060 | 0.072 | −0.022 |
-| 2 | $1.065$–$1.230$ | 0.130 | 0.683 | −0.151 | −0.019 | 0.066 | −0.029 |
-| 3 | $1.230$–$1.500$ | 0.330 | 0.487 | −0.221 | 0.055 | −0.064 | −0.026 |
-| 4 | $1.500$–$1.950$ | 0.568 | 0.187 | −0.295 | 0.109 | −0.152 | −0.014 |
-| 5 | $1.950$–$2.800$ | 0.873 | −0.392 | −0.362 | 0.226 | −0.462 | 0.001 |
-| 6 | $2.800$–$4.500$ | 1.132 | −1.237 | −0.412 | 0.288 | −0.823 | 0.056 |
-| 7 | $4.500$–$6.200$ | 1.060 | −1.600 | −0.359 | 0.264 | −1.127 | 0.131 |
+| 2 | $1.065$– $1.230$ | 0.130 | 0.683 | −0.151 | −0.019 | 0.066 | −0.029 |
+| 3 | $1.230$– $1.500$ | 0.330 | 0.487 | −0.221 | 0.055 | −0.064 | −0.026 |
+| 4 | $1.500$– $1.950$ | 0.568 | 0.187 | −0.295 | 0.109 | −0.152 | −0.014 |
+| 5 | $1.950$– $2.800$ | 0.873 | −0.392 | −0.362 | 0.226 | −0.462 | 0.001 |
+| 6 | $2.800$– $4.500$ | 1.132 | −1.237 | −0.412 | 0.288 | −0.823 | 0.056 |
+| 7 | $4.500$– $6.200$ | 1.060 | −1.600 | −0.359 | 0.264 | −1.127 | 0.131 |
 | 8 | $\geq 6.200$ | 0.678 | −0.327 | −0.250 | 0.156 | −1.377 | 0.251 |
 
 **模型选择与回退规则**：
 
 1. 若未启用 Perez 模型，或 $I_{\text{DH}} \leq 0$，直接使用各向同性模型；
-2. 若 $Z \geq 90°$，或 $I_{\text{GH}} > 0$ 且 $I_{\text{DH}}/I_{\text{GH}} < \eta_{\text{dd}}$（默认 0.01），Perez 公式在低散射比下趋于数值不稳定，回退为各向同性；
+2. 若 $Z \geq 90^{\circ}$，或 $I_{\text{GH}} > 0$ 且 $I_{\text{DH}}/I_{\text{GH}} < \eta_{\text{dd}}$（默认 0.01），Perez 公式在低散射比下趋于数值不稳定，回退为各向同性；
 3. 当 $\kappa_{\text{SVF}} < 0.3$ 时，可见天空斑块过小、各向异性结构失去意义，采用各向同性基准并按遮挡比加权（城市峡谷场景的工程处理）。
 
 ### 4.3 地面反射
@@ -233,15 +233,15 @@ $$G_{\text{rear}} = \left( I_{\text{GH}}\,\rho_g\,F_{r\to g}\,S_f + I_{\text{DH}
 $$F_{r\to g} = \frac{1+\cos\beta}{2}, \qquad F_{r\to \text{sky}} = \frac{1-\cos\beta}{2}$$
 
 - $\cos\theta_r = (-\vec{n}) \cdot \vec{s}$ 为太阳对背面法向的入射余弦，仅当太阳位于组件背面时非零；
-- $\kappa_{\text{SVF,rear}} = F_{\text{SVF,rear}} / F_{\text{geom}}^{\text{rear}}$ 为背面天空遮挡比（$F_{\text{geom}}^{\text{rear}} = \beta/\pi$），由第 3.2 节背面射线追踪得到，无遮挡时等于 1；水平面 $\beta=0$ 时背面没有天空方向，$F_{r\to\text{sky}}=0$ 且该项为 0。它不使用 $(1-F_{\text{SVF}})$ 近似——后者隐含“正面被挡即可从背面看到”的错误假设；
+- $\kappa_{\text{SVF,rear}} = F_{\text{SVF,rear}} / F_{\text{geom}}^{\text{rear}}$ 为背面天空遮挡比（ $F_{\text{geom}}^{\text{rear}} = \beta/\pi$），由第 3.2 节背面射线追踪得到，无遮挡时等于 1；水平面 $\beta=0$ 时背面没有天空方向， $F_{r\to\text{sky}}=0$ 且该项为 0。它不使用 $(1-F_{\text{SVF}})$ 近似——后者隐含“正面被挡即可从背面看到”的错误假设；
 - $f_{\text{rg}}$ 为背面辐照经验修正因子（默认 1.0）；
 - $S_f$ 为**行间遮挡修正因子**，用于估计相邻排组件对地面反射与背面直射的遮挡：
 
 $$S_f = \text{clip}\!\left(\frac{1}{1 + 0.5\,(H/D)\sin\beta},\; 0.1,\; 1.0\right)$$
 
-其中 $H$ 为组件质心离地高度，$D$ 为行间距。宽高比 $H/D$ 越大（排布越密、组件越高），$S_f$ 越小。当 $D \leq 0.01$ m 或 $H \leq 0.01$ m（几何未定义）时取 $S_f = 1$。
+其中 $H$ 为组件质心离地高度， $D$ 为行间距。宽高比 $H/D$ 越大（排布越密、组件越高）， $S_f$ 越小。当 $D \leq 0.01$ m 或 $H \leq 0.01$ m（几何未定义）时取 $S_f = 1$。
 
-**适用范围说明**：$S_f$ 基于**规则无限阵列**假设（各行等高、等间距、平行布置、地面为无限水平面）。对于任意排布的实际几何，模型将自动推断 $H$ 与 $D$ 并尽量减小失配，但仍属工程近似；若需要严格的背面地面反射遮挡，需要从每个背面面元向地面发射射线并与所有组件网格求交，计算代价高且需显式地面定义。当阵列不规则时，可将 $D$ 设为 100 m 以关闭行间遮挡修正。
+**适用范围说明**： $S_f$ 基于**规则无限阵列**假设（各行等高、等间距、平行布置、地面为无限水平面）。对于任意排布的实际几何，模型将自动推断 $H$ 与 $D$ 并尽量减小失配，但仍属工程近似；若需要严格的背面地面反射遮挡，需要从每个背面面元向地面发射射线并与所有组件网格求交，计算代价高且需显式地面定义。当阵列不规则时，可将 $D$ 设为 100 m 以关闭行间遮挡修正。
 
 ### 5.2 背面发电
 
@@ -249,7 +249,7 @@ $$S_f = \text{clip}\!\left(\frac{1}{1 + 0.5\,(H/D)\sin\beta},\; 0.1,\; 1.0\right
 
 $$P_{\text{rear}} = G_{\text{rear}} \cdot A \cdot \eta(T_{\text{cell}}) \cdot \phi_{\text{bi}}$$
 
-其中 $A$ 为毛面积，$\phi_{\text{bi}}$ 为双面系数（背面/正面效率之比，默认 0.7，典型 0.65–0.90）。由于 $\eta$ 已按毛面积定义，`ActiveAreaRatio` 不在此处重复乘入（取 1.0）。双面增益比可用于报告：
+其中 $A$ 为毛面积， $\phi_{\text{bi}}$ 为双面系数（背面/正面效率之比，默认 0.7，典型 0.65–0.90）。由于 $\eta$ 已按毛面积定义，`ActiveAreaRatio` 不在此处重复乘入（取 1.0）。双面增益比可用于报告：
 
 $$\text{BG} = \text{clip}\!\left(\frac{G_{\text{rear}}}{G_{\text{front}}}\,\phi_{\text{bi}},\; 0,\; 1\right)$$
 
@@ -263,9 +263,9 @@ $$G_{\text{cell}} = G_{\text{front}} + \phi_{\text{bi}} \cdot G_{\text{rear}}$$
 
 当行间距 $D$ 或组件高度 $H$ 设为负值（默认 $-1$）时，由输入几何自动推断。推断以**组件为单元**（某块组件所有面元中心与法向的均值作为一个样本），避免把同一块组件内部的面元间距误当作行距。
 
-- **组件高度**：$H = \overline{Z} - Z_{\min}$，截断至 $[0.1, 50]$ m；
-- **行距**：以平均法向的水平投影作为行间分离方向 $\hat{r} = \text{normalize}(\bar{n}_x, \bar{n}_y, 0)$（对于南向倾斜阵列，相邻排沿法向水平投影方向排布，而排内组件沿垂直于该方向排列），将各组件中心投影到 $\hat{r}$ 上排序，取相邻投影差（$> 0.01$ m）；对间距样本采用四分位距（IQR）准则剔除离群值后取均值（样本不足时取中位数），截断至 $[0.5, 50]$ m；
-- **置信度**：由间距变异系数 $\text{CV} = \sigma/\mu$ 给出 $\text{confidence} = \text{clip}(1 - 2\,\text{CV},\; 0.1,\; 1.0)$；推断失败时回退 $D = 2.0$ m、$H = 1.0$ m。
+- **组件高度**： $H = \overline{Z} - Z_{\min}$，截断至 $[0.1, 50]$ m；
+- **行距**：以平均法向的水平投影作为行间分离方向 $\hat{r} = \text{normalize}(\bar{n}_x, \bar{n}_y, 0)$（对于南向倾斜阵列，相邻排沿法向水平投影方向排布，而排内组件沿垂直于该方向排列），将各组件中心投影到 $\hat{r}$ 上排序，取相邻投影差（ $> 0.01$ m）；对间距样本采用四分位距（IQR）准则剔除离群值后取均值（样本不足时取中位数），截断至 $[0.5, 50]$ m；
+- **置信度**：由间距变异系数 $\text{CV} = \sigma/\mu$ 给出 $\text{confidence} = \text{clip}(1 - 2\,\text{CV},\; 0.1,\; 1.0)$；推断失败时回退 $D = 2.0$ m、 $H = 1.0$ m。
 
 ---
 
@@ -277,7 +277,7 @@ $$G_{\text{cell}} = G_{\text{front}} + \phi_{\text{bi}} \cdot G_{\text{rear}}$$
 
 $$T_{\text{cell}} = T_a + \frac{G_{\text{cell}}}{U_0 + U_1 v_w}$$
 
-其中 $T_a$ 为环境温度（°C），$v_w = \max(0, v_{\text{EPW}} \cdot f_w)$ 为风速（m/s，$f_w$ 为风速修正因子，默认 1.0），$U_0$、$U_1$ 为与安装方式相关的热损失系数：
+其中 $T_a$ 为环境温度（°C）， $v_w = \max(0, v_{\text{EPW}} \cdot f_w)$ 为风速（m/s， $f_w$ 为风速修正因子，默认 1.0）， $U_0$、 $U_1$ 为与安装方式相关的热损失系数：
 
 | 安装方式 | $U_0$ [W/(m²·K)] | $U_1$ [W/(m²·K)/(m/s)] | 物理特征 |
 |:---:|:---:|:---:|:---|
@@ -286,7 +286,7 @@ $$T_{\text{cell}} = T_a + \frac{G_{\text{cell}}}{U_0 + U_1 v_w}$$
 | BuildingIntegrated（BIPV） | 15.0 | 4.50 | 背通风受限，温度最高 |
 | Concentrator（聚光） | 30.0 | 8.00 | 主动冷却 |
 
-$U_0$ 表征恒定散热（导热、自然对流、辐射），$U_1 v_w$ 表征随风速增长的强迫对流散热。分母下限保护为 0.1 W/(m²·K)。
+$U_0$ 表征恒定散热（导热、自然对流、辐射）， $U_1 v_w$ 表征随风速增长的强迫对流散热。分母下限保护为 0.1 W/(m²·K)。
 
 ### 6.2 NOCT 模型
 
@@ -304,15 +304,15 @@ $\eta_{\text{ref}}$ 为 NOCT 测量时的参考效率（默认 0.10）。
 
 统一温度选择器的判定规则为：
 
-$$T_{\text{cell}} = \begin{cases} \text{Faiman}(T_a, G_{\text{cell}}, v_w, \text{mount}) & v_w > 0.01 \ \text{且}\ \text{mount} \neq \text{NoWindCorrection} \\[4pt] \text{NOCT}(T_a, G_{\text{cell}}, \text{NOCT}, \eta, \eta_{\text{ref}}) & \text{otherwise} \end{cases}$$
+$$T_{\text{cell}} = \begin{cases} \text{Faiman}(T_a, G_{\text{cell}}, v_w, \text{mount}) & v_w > 0.01 \ \text{and}\ \text{mount} \neq \text{NoWindCorrection} \\[4pt] \text{NOCT}(T_a, G_{\text{cell}}, \text{NOCT}, \eta, \eta_{\text{ref}}) & \text{otherwise} \end{cases}$$
 
-将风速阈值设为 0.01 m/s，是为了把 EPW 缺失值（被截断为 0）与真实静风区分开：缺失风速时退回 NOCT，而不是代入 $v_w=0$ 的 Faiman 模型给出不切实际的高温。核心库亦提供 Sandia 经验式 $T_{\text{module}} = T_a + G\,e^{a + b v_w}$、$T_{\text{cell}} = T_{\text{module}} + (G/1000)\,\Delta T$（King et al., 2004；默认 $a=-3.47$、$b=-0.0594$、$\Delta T=3$ °C），作为可替换的实现。
+将风速阈值设为 0.01 m/s，是为了把 EPW 缺失值（被截断为 0）与真实静风区分开：缺失风速时退回 NOCT，而不是代入 $v_w=0$ 的 Faiman 模型给出不切实际的高温。核心库亦提供 Sandia 经验式 $T_{\text{module}} = T_a + G\,e^{a + b v_w}$、 $T_{\text{cell}} = T_{\text{module}} + (G/1000)\,\Delta T$（King et al., 2004；默认 $a=-3.47$、 $b=-0.0594$、 $\Delta T=3$ °C），作为可替换的实现。
 
 ### 6.4 温度修正效率
 
 $$\eta(T_{\text{cell}}) = \eta_{\text{STC}} \cdot \max\!\left(0,\; 1 + \gamma\,(T_{\text{cell}} - 25)\right)$$
 
-其中 $\eta_{\text{STC}}$ 为 STC 效率（默认 0.20），$\gamma$ 为最大功率温度系数：输入为百分数（默认 $-0.4$ %/°C）时 $\gamma = \gamma_{\%}/100$，否则直接取绝对值（如 $-0.004$ /°C）。晶体硅典型范围 $-0.35$ 至 $-0.45$ %/°C。当关闭温度模型时，$T_{\text{cell}}$ 取环境温度且效率不修正。
+其中 $\eta_{\text{STC}}$ 为 STC 效率（默认 0.20）， $\gamma$ 为最大功率温度系数：输入为百分数（默认 $-0.4$ %/°C）时 $\gamma = \gamma_{\%}/100$，否则直接取绝对值（如 $-0.004$ /°C）。晶体硅典型范围 $-0.35$ 至 $-0.45$ %/°C。当关闭温度模型时， $T_{\text{cell}}$ 取环境温度且效率不修正。
 
 ### 6.5 直流功率
 
@@ -324,7 +324,7 @@ $$E_{\text{DC,front}} = \frac{G_{\text{front}} \cdot A \cdot \eta(T_{\text{cell}
 
 $$E_{\text{DC,rear}} = \frac{P_{\text{rear}}}{1000} \cdot (1 - f_{\text{loss}})$$
 
-总直流 $E_{\text{DC}} = E_{\text{DC,front}} + E_{\text{DC,rear}}$。$f_{\text{loss}}$ 为系统损失因子（默认 0.14，即 14%），用于覆盖模型未显式刻画的损失：积灰、失配、直流/交流线损、连接件、光致衰减、可用率、积雪与老化等；遮挡、温度、IAM、逆变器与双面增益已由模型分别计算，**不应**重复计入 $f_{\text{loss}}$。
+总直流 $E_{\text{DC}} = E_{\text{DC,front}} + E_{\text{DC,rear}}$。 $f_{\text{loss}}$ 为系统损失因子（默认 0.14，即 14%），用于覆盖模型未显式刻画的损失：积灰、失配、直流/交流线损、连接件、光致衰减、可用率、积雪与老化等；遮挡、温度、IAM、逆变器与双面增益已由模型分别计算，**不应**重复计入 $f_{\text{loss}}$。
 
 ---
 
@@ -334,7 +334,7 @@ $$E_{\text{DC,rear}} = \frac{P_{\text{rear}}}{1000} \cdot (1 - f_{\text{loss}})$
 
 真实光伏系统的组串块数在安装时固定，不随运行温度逐时改变。模型仅在初始化时按 STC 条件确定单串组件数 $N_s$（当输入 $N_s \leq 0$），并以 `ref` 参数在逐时循环中保持固定，避免同一配置对象在多个组件间被修改。
 
-设 MPPT 窗口为 $[V_{\min}, V_{\max}]$，单块组件 STC 参数为 $V_{\text{mp}}, V_{\text{oc}}$，电压温度系数 $\gamma_V$、$\gamma_{V_{\text{oc}}}$。以冷态（$-10$ °C）开路电压不超绝对上限、热态（$70$ °C）工作电压不低于下限为硬约束，取 MPPT 窗口中心为目标电压：
+设 MPPT 窗口为 $[V_{\min}, V_{\max}]$，单块组件 STC 参数为 $V_{\text{mp}}, V_{\text{oc}}$，电压温度系数 $\gamma_V$、 $\gamma_{V_{\text{oc}}}$。以冷态（ $-10$ °C）开路电压不超绝对上限、热态（ $70$ °C）工作电压不低于下限为硬约束，取 MPPT 窗口中心为目标电压：
 
 $$N_{\max}^{\text{Voc}} = \left\lfloor \frac{V_{\max} + 100}{V_{\text{oc}}\left(1 + \gamma_{V_{\text{oc}}}(-10 - 25)\right)} \right\rfloor, \quad N_{\max}^{\text{STC}} = \left\lfloor \frac{V_{\max}}{V_{\text{mp}}} \right\rfloor$$
 
@@ -377,7 +377,7 @@ $$\eta_{\text{op}} = \text{clip}\!\left(\frac{\eta_{\text{nom}} \cdot \text{PLR}
 
 ### 7.4 削峰与待机损耗
 
-- **交流削峰**：最大允许交流功率 $P_{\text{AC,max}} = P_{\text{ac,rated}} \cdot r_{\text{clip}}$（$r_{\text{clip}}$ 默认 1.0）。若 $P_{\text{AC}} > P_{\text{AC,max}}$，则令 $P_{\text{AC}} = P_{\text{AC,max}}$ 并记录削峰损失：
+- **交流削峰**：最大允许交流功率 $P_{\text{AC,max}} = P_{\text{ac,rated}} \cdot r_{\text{clip}}$（ $r_{\text{clip}}$ 默认 1.0）。若 $P_{\text{AC}} > P_{\text{AC,max}}$，则令 $P_{\text{AC}} = P_{\text{AC,max}}$ 并记录削峰损失：
 $$P_{\text{clip}} = P_{\text{AC}} - P_{\text{AC,max}}$$
 - **待机损耗**：若 $P_{\text{DC}} \leq 0$ 输出为 0；若 $P_{\text{AC}} < P_{\text{tare}}$（默认 5 W，控制电路夜間负载），输出置零，避免负能量累计。
 
@@ -399,9 +399,9 @@ $$f_{\text{AC}}(h) = \frac{P_{\text{AC,h}}}{P_{\text{DC,h}}}, \qquad E_{\text{AC
 
 - **时间范围与跨年**：由时间设置给出起始与结束的年内小时序号（HOY）。若结束 HOY 小于起始 HOY，则视为跨年区间，以取模方式环绕枚举：
 $$\text{hoy}_k = (\text{hoy}_{\text{start}} + k) \bmod N_{\text{hours}}, \qquad k = 0, \dots, N-1$$
-- **夜间与无辐照时段**：当 $I_{\text{DN}} \leq 0$ 且 $I_{\text{DH}} \leq 0$，或 SPA 计算失败，或 $Z \geq 90.8334°$ 时，该时段所有逐时数组仍写入 0 值以保持逐时序列对齐（尤其保证正背面数组长度一致），电池温度记为环境温度。
+- **夜间与无辐照时段**：当 $I_{\text{DN}} \leq 0$ 且 $I_{\text{DH}} \leq 0$，或 SPA 计算失败，或 $Z \geq 90.8334^{\circ}$ 时，该时段所有逐时数组仍写入 0 值以保持逐时序列对齐（尤其保证正背面数组长度一致），电池温度记为环境温度。
 - **EPW 契约**：当前实现以逐时 EPW 记录为输入基准（每条记录代表 1 h 的区间平均辐照度，内点采样时刻为整点加 30 min），时间步长 $\Delta t_h$ 由 EPW 记录的时间步信息给出。
-- **系统损失**：$f_{\text{loss}}$ 被截断至 $[0,1]$，作用因子为 $1 - f_{\text{loss}}$，同时作用于正面与背面直流电量。
+- **系统损失**： $f_{\text{loss}}$ 被截断至 $[0,1]$，作用因子为 $1 - f_{\text{loss}}$，同时作用于正面与背面直流电量。
 
 ---
 
