@@ -660,8 +660,18 @@ namespace SolarPV
                         }
 
                         // ENHANCED (2026-06-16): Precise diffuse radiation with decomposed view factors.
-                        // DHI_eff = SVF*DHI_base + TVF*DHI_base*exp(-k*LAD*l) + TRVF*DHI_base*tau
-                        // where DHI_base = isotropicDiffuse or perezDiffuse (full-hemisphere value).
+                        // SVF/TVF/TRVF are absolute fractions of the fixed sky hemisphere
+                        // (unobstructed front: 1 - beta/pi), while DHI_base already contains the
+                        // tilted-plane tilt factor (1 + cos beta)/2. Convert them to occlusion
+                        // ratios relative to the geometrically visible sky share, so that an
+                        // unobstructed tilted surface keeps kappa_SVF = 1.
+                        //   kappa_i = F_i / F_geom_front
+                        //   DHI_eff = DHI_base * (kappa_SVF + kappa_TVF*exp(-k*LAD*l) + kappa_TRVF*tau)
+                        double frontGeom = fd.FrontSkyGeomFraction;
+                        double invFrontGeom = frontGeom > 1e-9 ? 1.0 / frontGeom : 0.0;
+                        double kappaSvf = fd.SVF * invFrontGeom;
+                        double kappaTvf = fd.TVF * invFrontGeom;
+                        double kappaTrvf = fd.TRVF * invFrontGeom;
                         double diffuseEffective;
 
                         // Precompute tree canopy Beer-Lambert transmission and canopy thickness
@@ -684,24 +694,24 @@ namespace SolarPV
                                 incidenceRad,
                                 skyConfig);
 
-                            // When SVF is very low (mostly obstructed), visible sky patch is
+                            // When kappa_SVF is very low (mostly obstructed), visible sky patch is
                             // small enough that anisotropy is lost; fall back to isotropic.
                             // Threshold 0.3 is empirically chosen for typical urban canyons.
-                            if (fd.SVF < 0.3)
+                            if (kappaSvf < 0.3)
                             {
                                 double isoDiffuse = SolarGeometry.IsotropicDiffuseIrradiance(
                                     record.DiffuseHorizontalRadiation, fd.TiltAngle);
                                 // Decomposed diffuse: sky + tree canopy + translucent
-                                diffuseEffective = isoDiffuse * fd.SVF
-                                                 + isoDiffuse * fd.TVF * treeTransmittance
-                                                 + isoDiffuse * fd.TRVF * tau;
+                                diffuseEffective = isoDiffuse * kappaSvf
+                                                 + isoDiffuse * kappaTvf * treeTransmittance
+                                                 + isoDiffuse * kappaTrvf * tau;
                             }
                             else
                             {
-                                // Perez full-hemisphere diffuse scaled by decomposed view factors
-                                diffuseEffective = perezDiffuse * fd.SVF
-                                                 + perezDiffuse * fd.TVF * treeTransmittance
-                                                 + perezDiffuse * fd.TRVF * tau;
+                                // Perez full-hemisphere diffuse scaled by occlusion ratios
+                                diffuseEffective = perezDiffuse * kappaSvf
+                                                 + perezDiffuse * kappaTvf * treeTransmittance
+                                                 + perezDiffuse * kappaTrvf * tau;
                             }
                         }
                         else
@@ -709,9 +719,9 @@ namespace SolarPV
                             double isoDiffuse = SolarGeometry.IsotropicDiffuseIrradiance(
                                 record.DiffuseHorizontalRadiation, fd.TiltAngle);
                             // Decomposed diffuse: sky + tree canopy + translucent
-                            diffuseEffective = isoDiffuse * fd.SVF
-                                             + isoDiffuse * fd.TVF * treeTransmittance
-                                             + isoDiffuse * fd.TRVF * tau;
+                            diffuseEffective = isoDiffuse * kappaSvf
+                                             + isoDiffuse * kappaTvf * treeTransmittance
+                                             + isoDiffuse * kappaTrvf * tau;
                         }
 
                         double groundReflected = SolarGeometry.GroundReflectedIrradiance(
@@ -734,6 +744,11 @@ namespace SolarPV
                             // Direct beam reaching the rear face (sun behind the module):
                             // cosine of incidence on the rear normal (-Normal).
                             double cosRear = Math.Max(0.0, Vector3d.Multiply(-fd.Normal, sunVec));
+                            // Rear sky occlusion ratio relative to the rear-visible sky share:
+                            // kappa_rear = RearSVF / RearSkyGeomFraction (equals 1 unobstructed;
+                            // 0 for a horizontal face whose rear hemisphere contains no sky).
+                            double rearGeom = fd.RearSkyGeomFraction;
+                            double kappaRearSvf = rearGeom > 1e-9 ? fd.RearSVF / rearGeom : 0.0;
                             rearIrradiance = BifacialModel.CalculateRearIrradiance(
                                 record.GlobalHorizontalRadiation,
                                 record.DiffuseHorizontalRadiation,
@@ -743,7 +758,7 @@ namespace SolarPV
                                 pvConfig.ModuleHeight,
                                 pvConfig.RowSpacing,
                                 fd.SVF,
-                                fd.RearSVF,
+                                kappaRearSvf,
                                 pvConfig.RearGainFactor,
                                 cosRear);
                         }
@@ -1182,14 +1197,25 @@ namespace SolarPV
         }
 
         /// <summary>
-        /// ENHANCED (2026-06-16): Calculate decomposed view factors for front side.
+        /// Calculate decomposed view factors for the front side.
+        /// Definition: SVF is the fraction of the FIXED world sky hemisphere (z &gt; 0)
+        /// that is visible from the front side of the face, including the effect of
+        /// obstacles and mutual shading by other PV panels. All categories are
+        /// normalized by the total number of sky-hemisphere samples N, so for an
+        /// unobstructed face:
+        ///   SVF = N_valid / N = 1 - theta / pi
+        /// where theta = arccos(n.z) is the angle between the face normal and the
+        /// zenith (theta equals the tilt angle beta for upward-facing panels).
+        /// A horizontal face facing up sees the whole sky (SVF = 1); a tilted face
+        /// sees only 1 - beta/pi of it.
         /// Computes four mutually exclusive components:
         ///   - SVF: visible sky (no obstruction)
         ///   - OVF_opaque: blocked by opaque objects only
         ///   - TVF: blocked by tree detail meshes
         ///   - TRVF: blocked by translucent shade meshes
         /// Priority for overlapping obstacles: Opaque &gt; TreeDetail &gt; TranslucentShade.
-        /// Conservation: SVF + OVF_opaque + TVF + TRVF = 1.0
+        /// Conservation: SVF + OVF_opaque + TVF + TRVF = FrontSkyGeomFraction
+        /// (the geometric share of the sky hemisphere inside the face front hemisphere).
         /// </summary>
         private void CalculateSVF(List<List<FaceData>> allFaceData, ObstacleSet obstacleSet,
             List<Mesh> pvMeshes, int sampleCount, double rayOffset, double maxRayDistance = 500.0)
@@ -1216,7 +1242,9 @@ namespace SolarPV
                         {
                             if (dir * fd.Normal > 0.001) relevantDirs++;
                         }
-                        fd.SVF = totalSkyDirs > 0 ? (double)relevantDirs / totalSkyDirs : 1.0;
+                        double geom = totalSkyDirs > 0 ? (double)relevantDirs / totalSkyDirs : 0.0;
+                        fd.FrontSkyGeomFraction = geom;
+                        fd.SVF = geom;
                         fd.FrontObstacleViewFactor = 0.0;
                         fd.TVF = 0.0;
                         fd.TRVF = 0.0;
@@ -1317,19 +1345,25 @@ namespace SolarPV
                                 skyRays++;
                         }
 
-                        if (totalRays > 0)
+                        // All components are normalized by the TOTAL sky-hemisphere
+                        // sample count, so they are fractions of the fixed sky dome
+                        // (not fractions of the face-local valid directions).
+                        if (totalSkyDirs > 0)
                         {
-                            fd.SVF = (double)skyRays / totalRays;
-                            fd.FrontObstacleViewFactor = (double)opaqueRays / totalRays;
-                            fd.TVF = (double)treeRays / totalRays;
-                            fd.TRVF = (double)translucentRays / totalRays;
+                            double invN = 1.0 / totalSkyDirs;
+                            fd.SVF = skyRays * invN;
+                            fd.FrontObstacleViewFactor = opaqueRays * invN;
+                            fd.TVF = treeRays * invN;
+                            fd.TRVF = translucentRays * invN;
+                            fd.FrontSkyGeomFraction = totalRays * invN;
                         }
                         else
                         {
-                            fd.SVF = 1.0;
+                            fd.SVF = 0.0;
                             fd.FrontObstacleViewFactor = 0.0;
                             fd.TVF = 0.0;
                             fd.TRVF = 0.0;
+                            fd.FrontSkyGeomFraction = 0.0;
                         }
                     }
                 }
@@ -1338,28 +1372,54 @@ namespace SolarPV
                     var faceList = allFaceData[p];
                     for (int f = 0; f < faceList.Count; f++)
                     {
+                        double geomFront, geomRear;
+                        GetSkyGeomFractions(faceList[f].Normal, out geomFront, out geomRear);
                         faceList[f].SVF = 0.0;
-                        faceList[f].FrontObstacleViewFactor = 1.0;
+                        faceList[f].FrontObstacleViewFactor = geomFront;
                         faceList[f].TVF = 0.0;
                         faceList[f].TRVF = 0.0;
+                        faceList[f].FrontSkyGeomFraction = geomFront;
                     }
                 }
             });
         }
 
         /// <summary>
-        /// ENHANCED (2026-06-16): Calculate decomposed view factors for rear side (bifacial).
+        /// Analytic geometric shares of the fixed sky hemisphere inside the front
+        /// and rear hemispheres of a face with the given normal.
+        /// With theta = arccos(n.z) (angle between normal and zenith, 0..pi):
+        ///   front = 1 - theta/pi, rear = theta/pi.
+        /// For upward-facing panels (n.z &gt;= 0) theta equals the tilt angle beta.
+        /// </summary>
+        private static void GetSkyGeomFractions(Vector3d normal, out double frontFraction, out double rearFraction)
+        {
+            double nz = Math.Max(-1.0, Math.Min(1.0, normal.Z));
+            double theta = Math.Acos(nz);
+            frontFraction = 1.0 - theta / Math.PI;
+            rearFraction = theta / Math.PI;
+        }
+
+        /// <summary>
+        /// Calculate decomposed view factors for the rear side (bifacial).
+        /// Same fixed-sky-hemisphere definition as the front side: RearSVF is the
+        /// fraction of the world sky hemisphere (z &gt; 0) visible from the rear side
+        /// of the face. All categories are normalized by the total sky sample count N.
+        /// For an unobstructed upward-facing panel with tilt beta:
+        ///   RearSVF = N_valid_rear / N = beta / pi
+        /// so a horizontal face facing up has RearSVF = 0 and a vertical face 0.5.
         /// Computes four mutually exclusive components (rear-facing hemisphere):
         ///   - RearSVF: visible sky from rear side
         ///   - RearObstacleViewFactor: blocked by opaque objects only
         ///   - RearTVF: blocked by tree detail meshes
         ///   - RearTRVF: blocked by translucent shade meshes
         /// Priority: Opaque &gt; TreeDetail &gt; TranslucentShade.
+        /// Conservation: RearSVF + RearOVF + RearTVF + RearTRVF = RearSkyGeomFraction.
         /// </summary>
         private void CalculateRearSVF(List<List<FaceData>> allFaceData, ObstacleSet obstacleSet,
             List<Mesh> pvMeshes, int sampleCount, double rayOffset, double maxRayDistance = 500.0)
         {
             List<Vector3d> skyDirections = SolarGeometry.GenerateHemisphereDirections(sampleCount);
+            int totalSkyDirs = skyDirections.Count;
 
             bool hasOpaque = obstacleSet?.OpaqueObjectMeshes != null && obstacleSet.OpaqueObjectMeshes.Count > 0;
             bool hasTreeDetail = obstacleSet?.TreeDetailMeshes != null && obstacleSet.TreeDetailMeshes.Count > 0;
@@ -1375,8 +1435,16 @@ namespace SolarPV
                 {
                     foreach (var fd in panel)
                     {
-                        double vfSkyRear = (1.0 - Math.Cos(fd.TiltAngle)) / 2.0;
-                        fd.RearSVF = vfSkyRear;
+                        Vector3d rearNormal = -fd.Normal;
+                        rearNormal.Unitize();
+                        int relevantDirs = 0;
+                        foreach (var dir in skyDirections)
+                        {
+                            if (dir * rearNormal > 0.001) relevantDirs++;
+                        }
+                        double geom = totalSkyDirs > 0 ? (double)relevantDirs / totalSkyDirs : 0.0;
+                        fd.RearSkyGeomFraction = geom;
+                        fd.RearSVF = geom;
                         fd.RearObstacleViewFactor = 0.0;
                         fd.RearTVF = 0.0;
                         fd.RearTRVF = 0.0;
@@ -1480,19 +1548,26 @@ namespace SolarPV
                                 skyRays++;
                         }
 
-                        if (totalRays > 0)
+                        // Normalized by the TOTAL sky-hemisphere sample count. When the
+                        // rear hemisphere contains no sky direction at all (e.g. a
+                        // horizontal face facing up) all counts are zero, so RearSVF
+                        // and the other rear view factors are 0 (not 1).
+                        if (totalSkyDirs > 0)
                         {
-                            fd.RearSVF = (double)skyRays / totalRays;
-                            fd.RearObstacleViewFactor = (double)opaqueRays / totalRays;
-                            fd.RearTVF = (double)treeRays / totalRays;
-                            fd.RearTRVF = (double)translucentRays / totalRays;
+                            double invN = 1.0 / totalSkyDirs;
+                            fd.RearSVF = skyRays * invN;
+                            fd.RearObstacleViewFactor = opaqueRays * invN;
+                            fd.RearTVF = treeRays * invN;
+                            fd.RearTRVF = translucentRays * invN;
+                            fd.RearSkyGeomFraction = totalRays * invN;
                         }
                         else
                         {
-                            fd.RearSVF = 1.0;
+                            fd.RearSVF = 0.0;
                             fd.RearObstacleViewFactor = 0.0;
                             fd.RearTVF = 0.0;
                             fd.RearTRVF = 0.0;
+                            fd.RearSkyGeomFraction = 0.0;
                         }
                     }
                 }
@@ -1501,10 +1576,13 @@ namespace SolarPV
                     var faceList = allFaceData[p];
                     for (int f = 0; f < faceList.Count; f++)
                     {
+                        double geomFront, geomRear;
+                        GetSkyGeomFractions(faceList[f].Normal, out geomFront, out geomRear);
                         faceList[f].RearSVF = 0.0;
-                        faceList[f].RearObstacleViewFactor = 1.0;
+                        faceList[f].RearObstacleViewFactor = geomRear;
                         faceList[f].RearTVF = 0.0;
                         faceList[f].RearTRVF = 0.0;
+                        faceList[f].RearSkyGeomFraction = geomRear;
                     }
                 }
             });
@@ -1513,7 +1591,9 @@ namespace SolarPV
         /// <summary>
         /// Internal face data structure storing geometric and radiative properties.
         /// ENHANCED (2026-06-16): Added TVF, TRVF for decomposed view factor diffuse radiation.
-        /// Conservation: SVF + FrontObstacleViewFactor + TVF + TRVF = 1.0 (upper hemisphere)
+        /// View factors are absolute fractions of the fixed sky hemisphere:
+        ///   SVF + FrontObstacleViewFactor + TVF + TRVF = FrontSkyGeomFraction
+        ///   RearSVF + RearObstacleViewFactor + RearTVF + RearTRVF = RearSkyGeomFraction
         /// </summary>
         private class FaceData
         {
@@ -1523,6 +1603,10 @@ namespace SolarPV
             public double TiltAngle;
             public double SVF;
             public double RearSVF;
+            /// <summary>Geometric share of the fixed sky hemisphere inside the front hemisphere (sampled).</summary>
+            public double FrontSkyGeomFraction;
+            /// <summary>Geometric share of the fixed sky hemisphere inside the rear hemisphere (sampled).</summary>
+            public double RearSkyGeomFraction;
             /// <summary>ENHANCED 2026-06-16: Now OPAQUE-ONLY (previously all obstacles).</summary>
             public double FrontObstacleViewFactor;
             /// <summary>ENHANCED 2026-06-16: Now OPAQUE-ONLY (previously all obstacles).</summary>

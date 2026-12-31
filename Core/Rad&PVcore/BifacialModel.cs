@@ -50,17 +50,21 @@ namespace SolarPV.Core
         /// <param name="tiltRad">Module tilt angle from horizontal [rad]</param>
         /// <param name="panelHeight">Module centroid height above ground [m]</param>
         /// <param name="rowSpacing">Row-to-row spacing [m]</param>
-        /// <param name="frontSvf">Front-side sky view factor from ray tracing [0-1]</param>
-        /// <param name="rearSvf">Rear-side sky view factor from ray tracing [0-1]. 
-        /// For horizontal modules (tilt=0) rearSvf=0. For vertical modules rearSvf≈0.5.
-        /// Calculated by tracing rays from rear face toward sky dome.</param>
+        /// <param name="frontSvf">Front-side sky view factor from ray tracing [0-1]
+        /// (fraction of the fixed sky hemisphere visible from the front face)</param>
+        /// <param name="rearSkyOcclusion">Rear-side sky occlusion ratio [0-1] relative to the
+        /// rear-visible sky share: kappa_rear = RearSVF / F_geom_rear, where RearSVF is the
+        /// fraction of the fixed sky hemisphere visible from the rear face and
+        /// F_geom_rear = beta/pi is the unobstructed geometric share (beta = tilt from
+        /// horizontal). Unobstructed tilted modules give 1; horizontal modules (beta=0)
+        /// have no sky in the rear hemisphere, so the term is zero.</param>
         /// <param name="rearGainFactor">Empirical correction factor for rear-side irradiance [default 1.0]</param>
         /// <returns>Rear-side irradiance [W/m²]</returns>
         public static double CalculateRearIrradiance(
             double ghi, double dhi, double dni,
             double albedo, double tiltRad,
             double panelHeight, double rowSpacing,
-            double frontSvf, double rearSvf,
+            double frontSvf, double rearSkyOcclusion,
             double rearGainFactor = 1.0,
             double cosRearIncidence = 0.0)
         {
@@ -81,12 +85,11 @@ namespace SolarPV.Core
             double groundReflected = ghi * albedo * vfGroundRear;
 
             // Diffuse sky radiation on the rear
-            // FIX: Use physically accurate rearSvf from ray tracing instead of the
-            // (1 - frontSvf) approximation. The old approximation assumed that sky blocked
-            // from the front automatically reaches the rear, which is physically incorrect.
-            // rearSvf is computed by tracing rays from the rear face toward the sky dome,
-            // accounting for obstacles (other panels, buildings) that may block rear sky view.
-            double skyDiffuse = dhi * vfSkyRear * rearSvf;
+            // vfSkyRear = (1 - cos beta)/2 is the unobstructed cosine-weighted share of
+            // sky seen by the rear face. rearSkyOcclusion is the ray-traced fraction of
+            // that rear-visible sky which is not blocked by obstacles or other panels
+            // (1 unobstructed, 0 when the rear sees no sky).
+            double skyDiffuse = dhi * vfSkyRear * rearSkyOcclusion;
 
             // Row-to-row shading correction factor
             // Based on geometric row spacing ratio.

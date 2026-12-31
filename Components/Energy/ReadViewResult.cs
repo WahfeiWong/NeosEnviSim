@@ -11,13 +11,19 @@ namespace SolarPV
     /// Reads ViewResult.txt from NeosRadSim and outputs SVF, obstacle view factors,
     /// TVF (Tree View Factor), and TRVF (Translucent View Factor).
     ///
-    /// ENHANCED (2026-06-16):
-    /// - OVF is now OPAQUE-ONLY (previously included all obstacle types)
-    /// - Added TVF: tree canopy view factor (directions blocked by tree detail meshes)
-    /// - Added TRVF: translucent view factor (directions blocked by translucent shade meshes)
-    /// - Conservation: SVF + OVF_opaque + TVF + TRVF = 1.0 (for upper hemisphere)
-    /// - These decomposed view factors enable precise diffuse radiation calculation:
-    ///   DHI_eff = SVF*DHI + TVF*DHI*exp(-k_c*LAD*l) + TRVF*DHI*tau
+    /// View-factor definition (fixed sky-hemisphere convention):
+    /// - SVF (resp. RSVF) is the fraction of the FIXED world sky hemisphere (z &gt; 0)
+    ///   that is visible from the front (resp. rear) side of the face, including
+    ///   obstruction by obstacles and mutual shading by other PV panels.
+    /// - Unobstructed values equal the geometric shares of the sky hemisphere within
+    ///   the face hemisphere: front = 1 - theta/pi, rear = theta/pi, where theta is
+    ///   the angle between the face normal and the zenith (= tilt beta for
+    ///   upward-facing panels). Horizontal upward face: SVF = 1, RSVF = 0;
+    ///   vertical face: SVF = RSVF = 0.5.
+    /// - OVF/TVF/TRVF are the absolute fractions of the same fixed sky hemisphere
+    ///   blocked by opaque obstacles / tree detail meshes / translucent shades.
+    /// - Conservation: SVF + OVF_opaque + TVF + TRVF = F_geom_front = 1 - theta/pi
+    ///   (front), and RSVF + ROVF + RTVF + RTRVF = F_geom_rear = theta/pi (rear).
     /// </summary>
     public class ReadViewResultComponent : GH_Component
     {
@@ -37,18 +43,18 @@ namespace SolarPV
 
         protected override void RegisterOutputParams(GH_OutputParamManager pManager)
         {
-            // (0-1) SVF - unchanged
-            pManager.AddNumberParameter("Front SVF", "SVF", "Sky View Factor for each face (0-1) from celestial hemisphere (2\u03c0), grouped by panel", GH_ParamAccess.tree);
-            pManager.AddNumberParameter("Rear SVF", "RSVF", "Rear-side Sky View Factor for each face (0-1), grouped by panel", GH_ParamAccess.tree);
-            // (2-3) OVF - ENHANCED 2026-06-16: now OPAQUE-ONLY
-            pManager.AddNumberParameter("Front Opaque VF", "FOVF", "Front OPAQUE obstacle view factor (0-1).", GH_ParamAccess.tree);
-            pManager.AddNumberParameter("Rear Opaque VF", "ROVF", "Rear OPAQUE obstacle view factor (0-1).", GH_ParamAccess.tree);
-            // (4-5) TVF - NEW 2026-06-16
-            pManager.AddNumberParameter("Front Tree VF", "FTVF", "Front tree canopy view factor (0-1). Directions blocked by tree detail meshes. Used in DHI_eff = TVF*DHI*exp(-k*LAD*l).", GH_ParamAccess.tree);
-            pManager.AddNumberParameter("Rear Tree VF", "RTVF", "Rear tree canopy view factor (0-1).", GH_ParamAccess.tree);
-            // (6-7) TRVF - NEW 2026-06-16
-            pManager.AddNumberParameter("Front Translucent VF", "FTRVF", "Front translucent shade view factor (0-1).Directions blocked by translucent shade meshes. Used in DHI_eff = TRVF*DHI*tau.", GH_ParamAccess.tree);
-            pManager.AddNumberParameter("Rear Translucent VF", "RTRVF", "Rear translucent shade view factor (0-1).", GH_ParamAccess.tree);
+            // (0-1) SVF / RSVF: fraction of the fixed sky hemisphere visible from each face
+            pManager.AddNumberParameter("Front SVF", "SVF", "Fraction of the fixed world sky hemisphere visible from each face front side (0-1), grouped by panel. Unobstructed = 1 - theta/pi (theta: normal-zenith angle).", GH_ParamAccess.tree);
+            pManager.AddNumberParameter("Rear SVF", "RSVF", "Fraction of the fixed world sky hemisphere visible from each face rear side (0-1), grouped by panel. Unobstructed = theta/pi; 0 for a horizontal face facing up.", GH_ParamAccess.tree);
+            // (2-3) OVF - OPAQUE-ONLY
+            pManager.AddNumberParameter("Front Opaque VF", "FOVF", "Fraction of the fixed sky hemisphere blocked by opaque obstacles on the front side (0-1).", GH_ParamAccess.tree);
+            pManager.AddNumberParameter("Rear Opaque VF", "ROVF", "Fraction of the fixed sky hemisphere blocked by opaque obstacles on the rear side (0-1).", GH_ParamAccess.tree);
+            // (4-5) TVF - tree canopy
+            pManager.AddNumberParameter("Front Tree VF", "FTVF", "Fraction of the fixed sky hemisphere blocked by tree detail meshes on the front side (0-1).", GH_ParamAccess.tree);
+            pManager.AddNumberParameter("Rear Tree VF", "RTVF", "Fraction of the fixed sky hemisphere blocked by tree detail meshes on the rear side (0-1).", GH_ParamAccess.tree);
+            // (6-7) TRVF - translucent shade
+            pManager.AddNumberParameter("Front Translucent VF", "FTRVF", "Fraction of the fixed sky hemisphere blocked by translucent shade meshes on the front side (0-1).", GH_ParamAccess.tree);
+            pManager.AddNumberParameter("Rear Translucent VF", "RTRVF", "Fraction of the fixed sky hemisphere blocked by translucent shade meshes on the rear side (0-1).", GH_ParamAccess.tree);
         }
 
         protected override void SolveInstance(IGH_DataAccess DA)

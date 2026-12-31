@@ -73,13 +73,13 @@ $$z_i = 1 - \frac{i + 0.5}{N}, \quad r_i = \sqrt{1 - z_i^2}, \quad \varphi_i = \
 
 其中 $\varphi_g = \pi(3-\sqrt{5})$ 为黄金角（约 $2.39996$ rad）。与“先全球面采样再按 $z>0$ 过滤”的做法相比，该方案保证所有样本均落在上半球且无天顶偏置，对于 $N=500$ 的默认设置可分辨约 0.2% 的视角因子变化。
 
-对每个面元，仅统计满足 $\vec{d}\cdot\vec{n} \geq 0.001$ 的方向，即按面元局部半球归一化。
+所有面元共用同一组**固定于世界坐标系**的上半球天空方向。对每个面元仅考察落在其正面半球内的天空方向 $\vec{d}\cdot\vec{n} \geq 0.001$，但归一化分母始终为天空半球总样本数 $N$（而非面元局部半球内的有效方向数）。
 
 ### 3.2 分解视角因子
 
-为区分不透光建筑、植被与半透明遮阳对散射辐射的不同作用，上半球方向被划分为四个互斥类别，并满足守恒关系：
+视角因子按固定天空半球定义：$F_{\text{SVF}}$ 为面元在无遮挡或有遮挡（含阵列自遮挡）时看到**固定天空半球**的比例。设 $N$ 为天空半球总采样方向数，对面元正面半球内的天空方向按遮挡类型划分为四个互斥类别，各类计数均除以 $N$：
 
-$$F_{\text{SVF}} + F_{\text{OVF,opaque}} + F_{\text{TVF}} + F_{\text{TRVF}} = 1$$
+$$F_{\text{SVF}} = \frac{N_{\text{sky}}}{N}, \quad F_{\text{OVF,opaque}} = \frac{N_{\text{opaque}}}{N}, \quad F_{\text{TVF}} = \frac{N_{\text{tree}}}{N}, \quad F_{\text{TRVF}} = \frac{N_{\text{trans}}}{N}$$
 
 | 符号 | 含义 | 对应障碍物 |
 |:---:|:---|:---|
@@ -88,13 +88,21 @@ $$F_{\text{SVF}} + F_{\text{OVF,opaque}} + F_{\text{TVF}} + F_{\text{TRVF}} = 1$
 | $F_{\text{TVF}}$ | 树木视角因子 | 树木细节网格（TreeDetail） |
 | $F_{\text{TRVF}}$ | 半透明视角因子 | 半透明遮阳网格（TranslucentShade） |
 
+四个分量之和等于天空半球落在面元正面半球内的几何份额 $F_{\text{geom}}^{\text{front}}$（仅对朝上的面元，$\theta=\arccos(n_z)$ 为法向与天顶的夹角，数值上等于倾角 $\beta$）：
+
+$$F_{\text{SVF}} + F_{\text{OVF,opaque}} + F_{\text{TVF}} + F_{\text{TRVF}} = F_{\text{geom}}^{\text{front}} = 1-\frac{\theta}{\pi}$$
+
+无遮挡时 $F_{\text{SVF}} = 1-\beta/\pi$：水平面（$\beta=0$）为 1，竖直面（$\beta=\pi/2$）为 0.5，倾斜面小于 1。背面以 $-\vec{n}$ 执行同样的采样与分类，其几何份额为 $F_{\text{geom}}^{\text{rear}} = \theta/\pi$，无遮挡时 $F_{\text{SVF,rear}} = \beta/\pi$：水平面背面为 0，竖直面为 0.5，无遮挡时正背面之和为 1。代码中 $F_{\text{geom}}$ 取同一批采样方向中落在面元半球内的计数占比 $N_{\text{valid}}/N$。
+
+为便于按倾斜面基准辐照度加权，定义相对于“面元可见天空几何份额”的遮挡比：
+
+$$\kappa_i = \frac{F_i}{F_{\text{geom}}}, \quad i \in \{\text{SVF}, \text{OVF}, \text{TVF}, \text{TRVF}\}$$
+
+无遮挡时 $\kappa_{\text{SVF}} = 1$，与倾角无关；有遮挡时 $\kappa_{\text{SVF}}$ 为面元可见天空部分中未被遮挡的比例。
+
 **分类优先级**：同一方向若同时与多类障碍物相交，按“不透光 > 树木细节 > 半透明遮阳”归类，从而避免建筑后的树冠被错误计入植被透射类别。简化冠层网格（TreeCanopy）仅用于 Beer-Lambert 路径长度与漫射特征厚度，**不参与**视角因子遮挡判定。
 
-射线起点沿面元法向偏移 $d_{\text{off}}$（默认 0.01 m），以交点距离 $t \in (0.001,\, d_{\max}]$ 判定相交，$d_{\max}$ 为最大追踪距离（默认 10000 m）。最终视角因子为命中方向数与有效样本方向数之比：
-
-$$F_{\text{SVF}} = \frac{N_{\text{sky}}}{N_{\text{valid}}}, \quad F_{\text{OVF,opaque}} = \frac{N_{\text{opaque}}}{N_{\text{valid}}}, \quad F_{\text{TVF}} = \frac{N_{\text{tree}}}{N_{\text{valid}}}, \quad F_{\text{TRVF}} = \frac{N_{\text{trans}}}{N_{\text{valid}}}$$
-
-双面模式下，以背面法向 $-\vec{n}$ 执行同样的采样与分类，得到背面视角因子 $F_{\text{SVF,rear}}$ 等。当场景不存在任何障碍物时，正面退化为几何解析解 $F_{\text{SVF}} = N_{\text{valid}}/N$，背面退化为 $F_{\text{SVF,rear}} = (1-\cos\beta)/2$。
+射线起点沿面元法向偏移 $d_{\text{off}}$（默认 0.01 m），以交点距离 $t \in (0.001,\, d_{\max}]$ 判定相交，$d_{\max}$ 为最大追踪距离（默认 10000 m）。
 
 ### 3.3 直射透射因子
 
@@ -147,15 +155,15 @@ $$G_{\text{dir}} = I_{\text{DN}} \cdot \max(0, \cos\theta) \cdot \text{IAM}(\the
 
 ### 4.2 散射辐射
 
-首先求取整个天空半球在倾斜面上的漫射辐照度基准值 $G_{\text{diff,base}}$（下述两种模型之一），再按分解视角因子进行加权：
+首先求取整个天空半球在倾斜面上的漫射辐照度基准值 $G_{\text{diff,base}}$（下述两种模型之一），再按遮挡比 $\kappa_i = F_i / F_{\text{geom}}^{\text{front}}$ 进行加权：
 
-$$G_{\text{diff,eff}} = G_{\text{diff,base}} \left( F_{\text{SVF}} + F_{\text{TVF}} \cdot \tau_{\text{tree},l} + F_{\text{TRVF}} \cdot \tau_{\text{mat}} \right)$$
+$$G_{\text{diff,eff}} = G_{\text{diff,base}} \left( \kappa_{\text{SVF}} + \kappa_{\text{TVF}} \cdot \tau_{\text{tree},l} + \kappa_{\text{TRVF}} \cdot \tau_{\text{mat}} \right)$$
 
-其中植被漫射透射因子 $\tau_{\text{tree},l} = \exp(-k_c \cdot \text{LAD} \cdot l)$，$l$ 为**特征冠层厚度**，取所有简化冠层网格联合包围盒的竖向尺度：
+其中 $G_{\text{diff,base}}$ 已包含倾斜面的倾角因子 $(1+\cos\beta)/2$，因此加权因子采用以面元可见天空几何份额归一化的遮挡比 $\kappa_i$：无遮挡时 $\kappa_{\text{SVF}} = 1$，倾斜面散射退化为标准各向同性或 Perez 基准值；全部被遮挡时 $\kappa_{\text{SVF}} = 0$。植被漫射透射因子 $\tau_{\text{tree},l} = \exp(-k_c \cdot \text{LAD} \cdot l)$，$l$ 为**特征冠层厚度**，取所有简化冠层网格联合包围盒的竖向尺度：
 
 $$l = \max\left(0,\; Z_{\max} - Z_{\min}\right)$$
 
-不透光障碍物所遮挡的方向（$F_{\text{OVF,opaque}}$）对散射无贡献，故不出现在上式中。
+不透光障碍物所遮挡的方向（$\kappa_{\text{OVF,opaque}}$）对散射无贡献，故不出现在上式中。
 
 **各向同性模型（Liu & Jordan, 1963）**：
 
@@ -194,7 +202,7 @@ $$F_1 = \max\!\left(0,\; f_{11} + f_{12}\Delta + f_{13} Z_{\text{rad}}\right) \c
 
 1. 若未启用 Perez 模型，或 $I_{\text{DH}} \leq 0$，直接使用各向同性模型；
 2. 若 $Z \geq 90°$，或 $I_{\text{GH}} > 0$ 且 $I_{\text{DH}}/I_{\text{GH}} < \eta_{\text{dd}}$（默认 0.01），Perez 公式在低散射比下趋于数值不稳定，回退为各向同性；
-3. 当 $F_{\text{SVF}} < 0.3$ 时，可见天空斑块过小、各向异性结构失去意义，采用各向同性基准并按分解视角因子加权（城市峡谷场景的工程处理）。
+3. 当 $\kappa_{\text{SVF}} < 0.3$ 时，可见天空斑块过小、各向异性结构失去意义，采用各向同性基准并按遮挡比加权（城市峡谷场景的工程处理）。
 
 ### 4.3 地面反射
 
@@ -218,14 +226,14 @@ $$G_{\text{front}} = \max\!\left(0,\; G_{\text{dir}} + G_{\text{diff,eff}} + G_{
 
 背面辐照度由地面反射、天空漫射与（太阳位于组件背面时的）直射三部分组成，采用视角因子形式（Marion et al., 2017 的简化工程模型）：
 
-$$G_{\text{rear}} = \left( I_{\text{GH}}\,\rho_g\,F_{r\to g}\,S_f + I_{\text{DH}}\,F_{r\to \text{sky}}\,F_{\text{SVF,rear}} + \max(0, I_{\text{DN}})\max(0,\cos\theta_r)\,S_f \right) f_{\text{rg}}$$
+$$G_{\text{rear}} = \left( I_{\text{GH}}\,\rho_g\,F_{r\to g}\,S_f + I_{\text{DH}}\,F_{r\to \text{sky}}\,\kappa_{\text{SVF,rear}} + \max(0, I_{\text{DN}})\max(0,\cos\theta_r)\,S_f \right) f_{\text{rg}}$$
 
 其中：
 
 $$F_{r\to g} = \frac{1+\cos\beta}{2}, \qquad F_{r\to \text{sky}} = \frac{1-\cos\beta}{2}$$
 
 - $\cos\theta_r = (-\vec{n}) \cdot \vec{s}$ 为太阳对背面法向的入射余弦，仅当太阳位于组件背面时非零；
-- $F_{\text{SVF,rear}}$ 由第 3.2 节背面射线追踪得到，而非用 $(1-F_{\text{SVF}})$ 近似——后者隐含“正面被挡即可从背面看到”的错误假设；
+- $\kappa_{\text{SVF,rear}} = F_{\text{SVF,rear}} / F_{\text{geom}}^{\text{rear}}$ 为背面天空遮挡比（$F_{\text{geom}}^{\text{rear}} = \beta/\pi$），由第 3.2 节背面射线追踪得到，无遮挡时等于 1；水平面 $\beta=0$ 时背面没有天空方向，$F_{r\to\text{sky}}=0$ 且该项为 0。它不使用 $(1-F_{\text{SVF}})$ 近似——后者隐含“正面被挡即可从背面看到”的错误假设；
 - $f_{\text{rg}}$ 为背面辐照经验修正因子（默认 1.0）；
 - $S_f$ 为**行间遮挡修正因子**，用于估计相邻排组件对地面反射与背面直射的遮挡：
 
@@ -405,7 +413,7 @@ $$\text{hoy}_k = (\text{hoy}_{\text{start}} + k) \bmod N_{\text{hours}}, \qquad 
 2. **网格化**：对每个 Brep 的每个有效面调用 `FaceMesher.CreateGriddedMesh` 以网格分辨率 $r_{\text{grid}}$（默认 0.5 m）生成规则网格；按 `BrepMeshing.ShouldFlipNormals` 统一法向，提取每个面元的中心、法向、面积与倾斜角。
 3. **障碍物构建**：由 ObstacleSet 组装视角因子网格（不透光 + 树木细节 + 半透明）与直射网格；将光伏网格并入直射计算的不透光障碍物集合。
 4. **几何推断**：若启用双面且 $D$ 或 $H$ 为负，则按第 5.3 节推断。
-5. **视角因子**：`CalculateSVF` 计算正面四个分解视角因子；双面模式下 `CalculateRearSVF` 计算背面四个分解视角因子。按组件（外层面板）并行，`Parallel.For` 内以异常捕获兜底为“完全遮挡”。
+5. **视角因子**：`CalculateSVF` 以天空半球总样本数为分母计算正面四个分解视角因子；双面模式下 `CalculateRearSVF` 以同一分母计算背面四个分解视角因子（水平面背面视角因子为 0）。按组件（外层面板）并行，`Parallel.For` 内以异常捕获兜底为“完全遮挡”（天空视角因子置 0，障碍物视角因子取几何份额）。
 6. **逐时循环**：夜间判定 → SPA → 太阳向量 → 批量直射透射因子 → 逐面元辐照度、背面辐照度、电池温度、效率、直流电量 → 系统级逆变器转换 → 面元级交流分配。
 7. **结果组织**：写入 `RadiationSimulationResult` 并以固定区域文化（`InvariantCulture`）输出至输出文件夹的分类结果文件；读取组件解析这些文件时进行三角形条目判定与空条目清理，保证逐时序列一致。
 

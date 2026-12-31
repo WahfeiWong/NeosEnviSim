@@ -73,13 +73,13 @@ $$z_i = 1 - \frac{i + 0.5}{N}, \quad r_i = \sqrt{1 - z_i^2}, \quad \varphi_i = \
 
 where $\varphi_g = \pi(3-\sqrt{5})$ is the golden angle (≈2.39996 rad). Compared with "sample the full sphere then filter $z>0$", this guarantees all samples lie in the upper hemisphere with no zenith bias; for the default $N=500$ it resolves view-factor variations of about 0.2%.
 
-For each face, only directions satisfying $\vec{d}\cdot\vec{n} \geq 0.001$ are counted, i.e. the hemisphere is normalized in the local frame of the face.
+All faces share the same set of sky directions **fixed in the world coordinate system** (upper hemisphere). For each face only sky directions lying in its front hemisphere, $\vec{d}\cdot\vec{n} \geq 0.001$, are considered, but the normalization denominator is always the total number of sky-hemisphere samples $N$ (not the number of valid directions inside the local face hemisphere).
 
 ### 3.2 Decomposed View Factors
 
-To distinguish the different effects of opaque buildings, vegetation and translucent shading on diffuse radiation, the upper-hemisphere directions are partitioned into four mutually exclusive classes satisfying the conservation relation:
+View factors follow the fixed sky-hemisphere definition: $F_{\text{SVF}}$ is the fraction of the **fixed sky hemisphere** visible from the face, with or without obstruction (including mutual shading within the array). Let $N$ be the total number of sky-hemisphere sample directions; the sky directions inside the face front hemisphere are partitioned into four mutually exclusive classes and every count is divided by $N$:
 
-$$F_{\text{SVF}} + F_{\text{OVF,opaque}} + F_{\text{TVF}} + F_{\text{TRVF}} = 1$$
+$$F_{\text{SVF}} = \frac{N_{\text{sky}}}{N}, \quad F_{\text{OVF,opaque}} = \frac{N_{\text{opaque}}}{N}, \quad F_{\text{TVF}} = \frac{N_{\text{tree}}}{N}, \quad F_{\text{TRVF}} = \frac{N_{\text{trans}}}{N}$$
 
 | Symbol | Meaning | Obstacles |
 |:---:|:---|:---|
@@ -88,13 +88,21 @@ $$F_{\text{SVF}} + F_{\text{OVF,opaque}} + F_{\text{TVF}} + F_{\text{TRVF}} = 1$
 | $F_{\text{TVF}}$ | Tree view factor | Tree detail meshes (TreeDetail) |
 | $F_{\text{TRVF}}$ | Translucent view factor | Translucent shade meshes (TranslucentShade) |
 
+The four components sum to the geometric share of the sky hemisphere lying inside the face front hemisphere, $F_{\text{geom}}^{\text{front}}$ (for upward-facing panels, $\theta=\arccos(n_z)$ is the angle between the normal and the zenith, numerically equal to the tilt $\beta$):
+
+$$F_{\text{SVF}} + F_{\text{OVF,opaque}} + F_{\text{TVF}} + F_{\text{TRVF}} = F_{\text{geom}}^{\text{front}} = 1-\frac{\theta}{\pi}$$
+
+With no obstruction, $F_{\text{SVF}} = 1-\beta/\pi$: 1 for a horizontal face ($\beta=0$), 0.5 for a vertical face ($\beta=\pi/2$), and less than 1 for any tilted face. The rear side is treated identically with $-\vec{n}$; its geometric share is $F_{\text{geom}}^{\text{rear}} = \theta/\pi$ and, unobstructed, $F_{\text{SVF,rear}} = \beta/\pi$: 0 for a horizontal face facing up, 0.5 for a vertical face, and front + rear sum to 1 when unobstructed. In the code $F_{\text{geom}}$ is taken as the fraction of the same sample set falling inside the face hemisphere, $N_{\text{valid}}/N$.
+
+For irradiance weighting relative to the tilted-plane reference, the occlusion ratio normalized by the face-visible sky share is defined as
+
+$$\kappa_i = \frac{F_i}{F_{\text{geom}}}, \quad i \in \{\text{SVF}, \text{OVF}, \text{TVF}, \text{TRVF}\}$$
+
+Unobstructed faces give $\kappa_{\text{SVF}} = 1$ for any tilt; with obstruction $\kappa_{\text{SVF}}$ is the unobstructed fraction of the face-visible sky.
+
 **Classification priority**: when a direction intersects several obstacle types, it is assigned in the order "opaque > tree detail > translucent shade", preventing canopy behind a building from being wrongly credited to the vegetation-transmission class. The simplified canopy mesh (TreeCanopy) serves only for the Beer-Lambert path length and the diffuse characteristic thickness; it does **not** take part in view-factor occlusion.
 
-The ray origin is offset along the face normal by $d_{\text{off}}$ (default 0.01 m); intersection is accepted for $t \in (0.001,\, d_{\max}]$, with $d_{\max}$ the maximum trace distance (default 10000 m). The view factors equal the ratio of hit directions to valid sample directions:
-
-$$F_{\text{SVF}} = \frac{N_{\text{sky}}}{N_{\text{valid}}}, \quad F_{\text{OVF,opaque}} = \frac{N_{\text{opaque}}}{N_{\text{valid}}}, \quad F_{\text{TVF}} = \frac{N_{\text{tree}}}{N_{\text{valid}}}, \quad F_{\text{TRVF}} = \frac{N_{\text{trans}}}{N_{\text{valid}}}$$
-
-In bifacial mode, the same sampling and classification are performed with the rear normal $-\vec{n}$, yielding the rear view factors $F_{\text{SVF,rear}}$ and so on. With no obstacles in the scene, the front side reduces to the analytic geometric value $F_{\text{SVF}} = N_{\text{valid}}/N$ and the rear to $F_{\text{SVF,rear}} = (1-\cos\beta)/2$.
+The ray origin is offset along the face normal by $d_{\text{off}}$ (default 0.01 m); intersection is accepted for $t \in (0.001,\, d_{\max}]$, with $d_{\max}$ the maximum trace distance (default 10000 m).
 
 ### 3.3 Direct Transmission Factor
 
@@ -147,15 +155,15 @@ When $I_{\text{DN}} \leq 0$, $\cos\theta \leq 0$ or $\tau_{\text{DNI}} \leq 0.00
 
 ### 4.2 Diffuse Radiation
 
-First the full-hemisphere diffuse reference $G_{\text{diff,base}}$ on the tilted surface is evaluated (one of the two models below) and then weighted by the decomposed view factors:
+First the full-hemisphere diffuse reference $G_{\text{diff,base}}$ on the tilted surface is evaluated (one of the two models below) and then weighted by the occlusion ratios $\kappa_i = F_i / F_{\text{geom}}^{\text{front}}$:
 
-$$G_{\text{diff,eff}} = G_{\text{diff,base}} \left( F_{\text{SVF}} + F_{\text{TVF}} \cdot \tau_{\text{tree},l} + F_{\text{TRVF}} \cdot \tau_{\text{mat}} \right)$$
+$$G_{\text{diff,eff}} = G_{\text{diff,base}} \left( \kappa_{\text{SVF}} + \kappa_{\text{TVF}} \cdot \tau_{\text{tree},l} + \kappa_{\text{TRVF}} \cdot \tau_{\text{mat}} \right)$$
 
-where the canopy diffuse transmission is $\tau_{\text{tree},l} = \exp(-k_c \cdot \text{LAD} \cdot l)$, and $l$ is the **characteristic canopy thickness**, taken as the vertical extent of the joint bounding box of all simplified canopy meshes:
+Since $G_{\text{diff,base}}$ already contains the tilted-surface factor $(1+\cos\beta)/2$, the weights are occlusion ratios normalized by the geometric sky share visible from the face: an unobstructed face has $\kappa_{\text{SVF}} = 1$, so the tilted-surface diffuse reduces exactly to the standard isotropic or Perez reference; full obstruction gives $\kappa_{\text{SVF}} = 0$. The canopy diffuse transmission is $\tau_{\text{tree},l} = \exp(-k_c \cdot \text{LAD} \cdot l)$, with $l$ the **characteristic canopy thickness**, taken as the vertical extent of the joint bounding box of all simplified canopy meshes:
 
 $$l = \max\left(0,\; Z_{\max} - Z_{\min}\right)$$
 
-Directions blocked by opaque obstacles ($F_{\text{OVF,opaque}}$) contribute nothing to diffuse radiation and hence do not appear in the expression.
+Directions blocked by opaque obstacles ($\kappa_{\text{OVF,opaque}}$) contribute nothing to diffuse radiation and hence do not appear in the expression.
 
 **Isotropic model (Liu & Jordan, 1963)**:
 
@@ -194,7 +202,7 @@ where $Z_{\text{rad}} = Z\pi/180$, and $c_{\text{cs}}$, $c_{\text{hb}}$ are scal
 
 1. If the Perez model is disabled, or $I_{\text{DH}} \leq 0$, the isotropic model is used;
 2. If $Z \geq 90°$, or $I_{\text{GH}} > 0$ with $I_{\text{DH}}/I_{\text{GH}} < \eta_{\text{dd}}$ (default 0.01), the Perez formulation becomes numerically unstable at low diffuse fractions, so the model falls back to isotropic;
-3. When $F_{\text{SVF}} < 0.3$, the visible sky patch is too small for anisotropy to be meaningful; the isotropic reference is used with the decomposed-view-factor weighting (an engineering treatment for urban canyons).
+3. When $\kappa_{\text{SVF}} < 0.3$, the visible sky patch is too small for anisotropy to be meaningful; the isotropic reference is used with the occlusion-ratio weighting (an engineering treatment for urban canyons).
 
 ### 4.3 Ground Reflection
 
@@ -218,14 +226,14 @@ Hourly values are accumulated with the hourly time step: EPW hourly irradiance i
 
 Rear irradiance combines ground reflection, sky diffuse, and (when the sun lies behind the module) direct beam, in view-factor form (the simplified engineering model of Marion et al., 2017):
 
-$$G_{\text{rear}} = \left( I_{\text{GH}}\,\rho_g\,F_{r\to g}\,S_f + I_{\text{DH}}\,F_{r\to \text{sky}}\,F_{\text{SVF,rear}} + \max(0, I_{\text{DN}})\max(0,\cos\theta_r)\,S_f \right) f_{\text{rg}}$$
+$$G_{\text{rear}} = \left( I_{\text{GH}}\,\rho_g\,F_{r\to g}\,S_f + I_{\text{DH}}\,F_{r\to \text{sky}}\,\kappa_{\text{SVF,rear}} + \max(0, I_{\text{DN}})\max(0,\cos\theta_r)\,S_f \right) f_{\text{rg}}$$
 
 with
 
 $$F_{r\to g} = \frac{1+\cos\beta}{2}, \qquad F_{r\to \text{sky}} = \frac{1-\cos\beta}{2}$$
 
 - $\cos\theta_r = (-\vec{n}) \cdot \vec{s}$ is the incidence cosine on the rear normal, non-zero only when the sun is behind the module;
-- $F_{\text{SVF,rear}}$ is obtained from rear ray tracing (Section 3.2), not from $(1-F_{\text{SVF}})$, whose implicit assumption ("what is blocked from the front is visible from the rear") is physically wrong;
+- $\kappa_{\text{SVF,rear}} = F_{\text{SVF,rear}} / F_{\text{geom}}^{\text{rear}}$ is the rear sky occlusion ratio ($F_{\text{geom}}^{\text{rear}} = \beta/\pi$), obtained from rear ray tracing (Section 3.2); it equals 1 unobstructed, while for a horizontal module ($\beta=0$) the rear hemisphere contains no sky, $F_{r\to\text{sky}}=0$, and the term is zero. It does not use the $(1-F_{\text{SVF}})$ approximation, whose implicit assumption ("what is blocked from the front is visible from the rear") is physically wrong;
 - $f_{\text{rg}}$ is an empirical rear-irradiance correction factor (default 1.0);
 - $S_f$ is the **inter-row shading correction**, estimating how adjacent rows block ground-reflected and rear-incident direct radiation:
 
@@ -405,7 +413,7 @@ $$\text{hoy}_k = (\text{hoy}_{\text{start}} + k) \bmod N_{\text{hours}}, \qquad 
 2. **Meshing**: for each valid face of each Brep, `FaceMesher.CreateGriddedMesh` generates a regular grid at resolution $r_{\text{grid}}$ (default 0.5 m); normals are unified with `BrepMeshing.ShouldFlipNormals`; face centre, normal, area and tilt angle are extracted per face element.
 3. **Obstacle assembly**: the ObstacleSet provides the view-factor meshes (opaque + tree detail + translucent) and the direct-transmission meshes; the PV meshes are merged into the opaque obstacle set for direct calculation.
 4. **Geometry inference**: if bifacial mode is enabled and $D$ or $H$ is negative, they are inferred as in Section 5.3.
-5. **View factors**: `CalculateSVF` computes the four front decomposed view factors; in bifacial mode `CalculateRearSVF` computes the four rear ones. Parallelization is over panels, with an exception guard inside `Parallel.For` that falls back to "fully occluded".
+5. **View factors**: `CalculateSVF` computes the four front decomposed view factors normalized by the total sky-hemisphere sample count; in bifacial mode `CalculateRearSVF` computes the four rear ones with the same denominator (a horizontal face has zero rear sky view factor). Parallelization is over panels, with an exception guard inside `Parallel.For` that falls back to "fully occluded" (sky view factor set to 0, obstacle view factors set to the geometric share).
 6. **Hourly loop**: night test → SPA → sun vector → batched direct transmission factors → per-face irradiance, rear irradiance, cell temperature, efficiency, DC energy → system-level inverter conversion → per-face AC allocation.
 7. **Result assembly**: results are written into `RadiationSimulationResult` and exported with the invariant culture (`InvariantCulture`) to categorized files in the output folder; reader components test triangular entries and clean empty entries so that hourly series stay consistent.
 
