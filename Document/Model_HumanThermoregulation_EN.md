@@ -100,9 +100,11 @@ Local convective coefficients follow the Wang (1990) manikin correlations (combi
 
 $$h_{c,mix} = \sqrt{a_{nat}\sqrt{|T_{bs} - T_a|} + a_{frc} v_{ar} + a_{mix}}$$
 
-with element-specific coefficients $a_{nat}, a_{frc}, a_{mix}$ (Fiala 1999/2012 Table 3). Long-wave radiation uses the effective radiating-area view factor $\psi_i$ (standing/seated):
+with element-specific coefficients $a_{nat}, a_{frc}, a_{mix}$ (Fiala 1999/2012 Table 3). Long-wave radiation uses the effective radiating-area view factor $\psi_i$ (standing/seated) in the factorized form of the Stefan-Boltzmann law:
 
-$$q_R = \sigma \varepsilon_{bs} \psi_i \left( T_{bs}^{*2} + T_{env}^{*2} \right) \left( T_{bs}^* + T_{env}^* \right) (T_{bs} - T_{env})$$
+$$q_R = \sigma \varepsilon_{bs} \psi_i \left( T_{bs,K}^{2} + T_{env,K}^{2} \right) \left( T_{bs,K} + T_{env,K} \right) (T_{bs} - T_{env})$$
+
+where $T_{bs,K} = T_{bs} + 273.15$ and $T_{env,K} = T_{env} + 273.15$ are absolute temperatures (K). The expression is identical to $\sigma \varepsilon_{bs} \psi_i \left( T_{bs,K}^{4} - T_{env,K}^{4} \right)$: it factors the fourth-power difference into the temperature difference $(T_{bs} - T_{env})$ and a radiative exchange factor, which combines with the convective term into the linearized dry heat-exchange form.
 
 Dry heat exchange combines through the clothing resistance:
 

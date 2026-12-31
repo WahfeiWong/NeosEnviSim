@@ -100,9 +100,11 @@ $$\begin{aligned}
 
 $$h_{c,mix} = \sqrt{a_{nat}\sqrt{|T_{bs} - T_a|} + a_{frc} v_{ar} + a_{mix}}$$
 
-系数 $a_{nat}, a_{frc}, a_{mix}$ 按体段取值（Fiala 1999/2012 Table 3）。长波辐射以有效辐射面积视角因子 $\psi_i$（站姿/坐姿）线性化：
+系数 $a_{nat}, a_{frc}, a_{mix}$ 按体段取值（Fiala 1999/2012 Table 3）。长波辐射以有效辐射面积视角因子 $\psi_i$（站姿/坐姿）按 Stefan-Boltzmann 定律的因式分解形式计算：
 
-$$q_R = \sigma \varepsilon_{bs} \psi_i \left( T_{bs}^{*2} + T_{env}^{*2} \right) \left( T_{bs}^* + T_{env}^* \right) (T_{bs} - T_{env})$$
+$$q_R = \sigma \varepsilon_{bs} \psi_i \left( T_{bs,K}^{2} + T_{env,K}^{2} \right) \left( T_{bs,K} + T_{env,K} \right) (T_{bs} - T_{env})$$
+
+其中 $T_{bs,K} = T_{bs} + 273.15$、$T_{env,K} = T_{env} + 273.15$ 为绝对温度（K）。该式与 $\sigma \varepsilon_{bs} \psi_i \left( T_{bs,K}^{4} - T_{env,K}^{4} \right)$ 恒等，将四次方差分解为温差 $(T_{bs} - T_{env})$ 与辐射换热因子，便于与对流项合并为线性化的干换热形式。
 
 体段干换热经服装串联热阻合成：
 
